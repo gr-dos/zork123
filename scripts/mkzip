@@ -1,0 +1,67 @@
+#!/usr/bin/env perl
+#
+# Write a reproducible ZIP of DIR, under DIR's own name (the archive of
+# build/stage/zork123-0.01 unpacks to zork123-0.01/), as GR-DOS's
+# scripts/mkzip does:
+#
+#   - entries in sorted order, each directory before its contents;
+#   - every entry stamped with SOURCE_DATE_EPOCH (default: the time of
+#     the last git commit) in UTC;
+#   - files mode 0644 and directories 0755, no owner, no extra fields;
+#   - files deflated (level 9), directories stored, no data descriptors.
+#
+# The same tree always gives the same bytes (with the same zlib).
+#
+# usage: scripts/mkzip OUT.zip DIR
+
+use v5.36;
+use File::Basename qw(basename);
+use File::Find qw(find);
+use IO::Compress::Zip qw($ZipError :zip_method);
+use POSIX qw(tzset);
+
+@ARGV == 2 or die "usage: $0 OUT.zip DIR\n";
+my ($out, $dir) = @ARGV;
+$dir =~ s{/+$}{};
+my $top = basename($dir);
+
+my $time = $ENV{SOURCE_DATE_EPOCH} // `git log -1 --format=%ct 2>/dev/null`;
+chomp $time;
+die "SOURCE_DATE_EPOCH is not set and git has no commit time\n"
+    unless $time =~ /^\d+$/;
+$time = 315532800 if $time < 315532800;     # 1980-01-01, ZIP's earliest
+
+# ZIP stores local time; UTC makes the bytes the same in any time zone.
+$ENV{TZ} = 'UTC';
+tzset();
+
+my %path = ("$top/" => $dir);
+find({ no_chdir => 1, wanted => sub {
+    return if $_ eq $dir;
+    die "$_: not a plain file or directory\n" if -l $_ || !(-f _ || -d _);
+    (my $rel = $_) =~ s{^\Q$dir\E/}{};
+    $path{-d _ ? "$top/$rel/" : "$top/$rel"} = $_;
+} }, $dir);
+
+my $zip;
+for my $name (sort keys %path) {
+    my $isdir = $name =~ m{/$};
+    my %opt = (Name => $name, Time => $time,
+               ExtAttr => $isdir ? (040755 << 16) | 0x10 : 0100644 << 16,
+               Method => $isdir ? ZIP_CM_STORE : ZIP_CM_DEFLATE,
+               $isdir ? () : (Level => 9));
+    if ($zip) {
+        $zip->newStream(%opt) or die "$name: $ZipError\n";
+    } else {
+        # sizes in the local headers, no data descriptors or Zip64: what
+        # old DOS unzippers expect
+        $zip = IO::Compress::Zip->new("$out.tmp", %opt, Stream => 0, Zip64 => 0)
+            or die "$out: $ZipError\n";
+    }
+    next if $isdir;
+    open my $fh, '<:raw', $path{$name} or die "$path{$name}: $!\n";
+    local $/;
+    $zip->print(scalar <$fh>);
+}
+$zip->close or die "$out: $ZipError\n";
+rename "$out.tmp", $out or die "$out: $!\n";

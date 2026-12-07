@@ -1,1 +1,102 @@
 # zork123
+
+The original Infocom story files of Zork I, II and III, packaged for
+[z16](https://github.com/gr-dos/z16) and GR-DOS as a reproducible,
+redistributable release ZIP.
+
+| File | Game | Release / serial |
+|---|---|---|
+| `ZORK1.Z3` | Zork I: The Great Underground Empire | 119 / 880429 |
+| `ZORK2.Z3` | Zork II: The Wizard of Frobozz | 63 / 860811 |
+| `ZORK3.Z3` | Zork III: The Dungeon Master | 25 / 860811 |
+
+They are the compiled Version 3 stories in Microsoft's MIT-licensed
+[historicalsource](https://github.com/historicalsource) repositories,
+byte for byte: nothing is recompiled, patched or converted, and building
+the package needs no ZILF, .NET or Inform. Where each comes from, and
+why the license covers it, is in [PROVENANCE.md](PROVENANCE.md).
+
+## Playing
+
+Download `zork123-VERSION.zip` from the
+[releases](https://github.com/gr-dos/zork123/releases) and check it
+against its `.sha256`. It unpacks to `zork123-VERSION/`:
+
+| File | What |
+|---|---|
+| `ZORK1.Z3`, `ZORK2.Z3`, `ZORK3.Z3` | the story files |
+| `README.TXT` | how to play them |
+| `LICENSE.TXT` | Microsoft's MIT license for the story files |
+| `PROVENAN.TXT` | repository, commit, path, release, serial, checksum and SHA-256 of each |
+
+The text files have DOS line ends and every name is 8.3. No interpreter
+is included. With z16 0.01 or later on DOS or GR-DOS:
+
+    Z16 ZORK1.Z3
+
+Any interpreter for V3 stories (Frotz, for example) plays them too.
+
+## Building
+
+Linux, with GNU Make, Perl 5.36 or later (core modules only) and
+python3:
+
+    make            # build/dist/zork123-VERSION.zip and its .sha256
+    make test       # verify and play every game (below)
+    make test-dos   # play every game with z16.exe under DOSBox-X
+    make clean
+
+`make` checks the committed copies in `reference/` against
+[`stories.lock`](stories.lock) (size, SHA-256, and the Z-machine header:
+version, release, serial, length and checksum, recomputed), copies them
+under their package names into `build/stage/zork123-VERSION/` with the
+text files from `dist/`, and writes the ZIP with `scripts/mkzip`. It
+downloads nothing.
+
+The ZIP is reproducible: entries sorted, every one stamped with
+`SOURCE_DATE_EPOCH` (default: the time of the last commit) in UTC, fixed
+modes, no extra fields, deflated at level 9, as GR-DOS's `mkzip`. The
+same commit gives the same bytes (with the same zlib); the release
+notes give the epoch each release was made with. `scripts/check-dist`
+checks the result: exactly the expected entries, each story identical to
+its reference, the license and provenance present, DOS line ends.
+
+## Tests
+
+`make test` needs a C compiler, git and curl as well; `make test-dos`
+needs `dosbox-x`. See [tests/README.md](tests/README.md).
+
+| | `make test` (host) | `make test-dos` (DOS) |
+|---|---|---|
+| Stories | `reference/` against `stories.lock`, and downloaded again from each pinned upstream commit and compared (`make check-upstream`) | — |
+| Package | the ZIP checked, then rebuilt from a copy of the tree with other modes and times and compared byte for byte | — |
+| Interpreter | z16 at the commit of its v0.01 release, host build (`scripts/fetch-z16 src`) | the released `z16.exe` 0.01, SHA-256 pinned (`scripts/fetch-z16 exe`) |
+| Machine | Linux | DOSBox-X, an 8086 with CGA |
+| Games | the package's `ZORK1.Z3`, `ZORK2.Z3`, `ZORK3.Z3`, each played to its end: exit status 0, the winning text and 350 of 350, 400 of 400, 7 of 7 | the same |
+| Determinism | each game twice, identical; transcript SHA-256s in `tests/transcripts.sha256` | the DOS transcripts are the host ones, byte for byte (after CR LF) |
+
+CI runs `make`, `make test` and `make test-dos` on every pull request and
+push to `main`; its `test` job must pass before a pull request can merge.
+
+## Releasing
+
+`main` is protected: changes come only through pull requests, merged
+with a regular merge commit after CI passes, for administrators too; no
+force pushes or deletion. To release, change `VERSION` in a pull
+request. When it is merged, `.github/workflows/release.yml` packages
+and tests the merge commit again and, if `vVERSION` is not yet a tag,
+publishes a release with `zork123-VERSION.zip` and its `.sha256`.
+
+## Reference fixtures
+
+`reference/` keeps the original binaries and their license as fixtures
+for later milestones (such as rebuilding the games from source and
+comparing): see [reference/README.md](reference/README.md).
+
+## License
+
+The story files are © Microsoft, MIT license (`reference/*.LICENSE`,
+`LICENSE.TXT` in the ZIP). The walkthroughs come from z16's tests, MIT.
+Everything else here is MIT, [LICENSE](LICENSE). Zork is a trademark of
+its owner; the license grants no trademark rights, and this project is
+not affiliated with or endorsed by Microsoft or Activision.

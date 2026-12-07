@@ -1,0 +1,67 @@
+#!/bin/sh
+#
+# Check a release ZIP: its .sha256 file, that it holds exactly the
+# expected files under zork123-VERSION/, that the story files are the
+# reference binaries byte for byte under their package names, that
+# LICENSE.TXT is Microsoft's MIT license (the upstream LICENSE with DOS
+# line endings), and that PROVENAN.TXT names every pinned commit and
+# SHA-256 in stories.lock.
+#
+# usage: scripts/check-dist zork123-VERSION.zip VERSION
+
+set -eu
+
+zip=$1
+version=$2
+top=zork123-$version
+fail=0
+not_ok() { echo "not ok: $*"; fail=1; }
+
+zipdir=$(cd "$(dirname "$zip")" && pwd)
+( cd "$zipdir" && sha256sum -c --quiet "$(basename "$zip").sha256" ) ||
+  not_ok "$zip.sha256 does not match"
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/zork123-dist.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+unzip -q "$zip" -d "$work"
+
+want="$top/
+$top/LICENSE.TXT
+$top/PROVENAN.TXT
+$top/README.TXT
+$top/ZORK1.Z3
+$top/ZORK2.Z3
+$top/ZORK3.Z3"
+got=$(unzip -Z1 "$zip")
+[ "$got" = "$want" ] || { not_ok "entries differ:"; echo "$got"; }
+
+[ -f "$work/$top/README.TXT" ] && grep -q "zork123 $version" "$work/$top/README.TXT" ||
+  not_ok "README.TXT does not name zork123 $version"
+
+grep -v '^#' stories.lock | while read -r name repo commit path size sha release serial checksum package license_sha; do
+  [ -n "$name" ] || continue
+  cmp -s "reference/$name.z3" "$work/$top/$package" ||
+    { echo "not ok: $package is not reference/$name.z3"; exit 1; }
+  echo "$sha  $work/$top/$package" | sha256sum -c --quiet ||
+    { echo "not ok: $package SHA-256"; exit 1; }
+  tr -d '\r' < "$work/$top/LICENSE.TXT" | cmp -s - "reference/$name.LICENSE" ||
+    { echo "not ok: LICENSE.TXT is not $repo's LICENSE"; exit 1; }
+  for s in "$commit" "$sha" "$repo"; do
+    grep -qF "$s" "$work/$top/PROVENAN.TXT" ||
+      { echo "not ok: PROVENAN.TXT lacks $s"; exit 1; }
+  done
+  echo "ok: $package: reference/$name.z3 unchanged, notices and provenance present"
+done || fail=1
+
+# DOS text: every line of the text files ends in CR LF
+for f in LICENSE.TXT PROVENAN.TXT README.TXT; do
+  if [ -f "$work/$top/$f" ] && tr -d '\r' < "$work/$top/$f" | cmp -s - "$work/$top/$f"; then
+    not_ok "$f does not have DOS line endings"
+  fi
+  if grep -q "$(printf '[^\r]$')" "$work/$top/$f" 2>/dev/null; then
+    not_ok "$f has a line without CR LF"
+  fi
+done
+
+[ $fail = 0 ] && echo "ok: $zip"
+exit $fail

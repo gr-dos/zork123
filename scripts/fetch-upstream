@@ -1,0 +1,41 @@
+#!/bin/sh
+#
+# Download each story file and its LICENSE again from its upstream
+# repository at the commit pinned in stories.lock, into DIR (default
+# build/upstream), checking each against its pinned SHA-256. With
+# --compare, also check that they are byte for byte the committed copies
+# in reference/.
+#
+# usage: scripts/fetch-upstream [--compare] [DIR]
+#
+# ZORK123_UPSTREAM_MIRROR, if set, is a base URL (or file:// path) used
+# instead of https://raw.githubusercontent.com, with the same layout
+# (REPO/COMMIT/PATH).
+
+set -eu
+
+compare=0
+if [ "${1:-}" = --compare ]; then compare=1; shift; fi
+dir=${1:-build/upstream}
+base=${ZORK123_UPSTREAM_MIRROR:-https://raw.githubusercontent.com}
+mkdir -p "$dir"
+
+fetch() {   # URL SHA256 OUT
+  if echo "$2  $3" | sha256sum -c --status >/dev/null 2>&1; then return; fi
+  rm -f "$3" "$3.tmp"
+  curl -fsSL --retry 3 -o "$3.tmp" "$1"
+  echo "$2  $3.tmp" | sha256sum -c --quiet
+  mv "$3.tmp" "$3"
+}
+
+grep -v '^#' stories.lock | while read -r name repo commit path size sha release serial checksum package license_sha; do
+  [ -n "$name" ] || continue
+  fetch "$base/$repo/$commit/$path" "$sha" "$dir/$name.z3"
+  fetch "$base/$repo/$commit/LICENSE" "$license_sha" "$dir/$name.LICENSE"
+  echo "fetched $repo@$commit $path"
+  if [ $compare = 1 ]; then
+    cmp "$dir/$name.z3" "reference/$name.z3"
+    cmp "$dir/$name.LICENSE" "reference/$name.LICENSE"
+    echo "ok: reference/$name.z3 and reference/$name.LICENSE match upstream"
+  fi
+done

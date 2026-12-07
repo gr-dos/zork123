@@ -1,0 +1,41 @@
+name: ci
+
+# The "test" job is the status check main's branch protection requires
+# before a pull request can be merged.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install DOSBox-X
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends dosbox-x
+          dpkg-query -W dosbox-x
+
+      - name: Package
+        run: make
+
+      - name: Host tests
+        run: make test
+
+      - name: DOS tests
+        run: make test-dos
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zork123-zip
+          path: |
+            build/dist/*.zip
+            build/dist/*.sha256
