@@ -31,6 +31,7 @@ name in every version; `README.TXT` names the version):
 | `ZORK123\ZORK1.Z3`, `ZORK2.Z3`, `ZORK3.Z3` | the story files |
 | `ZORK123\README.TXT` | how to play them |
 | `ZORK123\LICENSE.TXT` | Microsoft's MIT license for the story files |
+| `ZORK123\ZORK123.LIC` | this repository's MIT license, for the launchers and the packaging |
 | `ZORK123\PROVENAN.TXT` | repository, commit, path, release, serial, checksum and SHA-256 of each |
 
 Every name is 8.3, and the launchers and text files have DOS line ends.
@@ -94,10 +95,14 @@ and the release tag all give the same bytes (with the same zlib; this
 needs a full clone, not a shallow one). The release notes give the
 epoch. `scripts/check-dist` checks the result: exactly the expected
 entries, all upper-case 8.3 names, each story identical to its
-reference, the license and provenance present, DOS line ends, and each
-launcher the template for its game and within the launcher rules (no
-absolute paths or parent directories other than `CD ..`, no PATH, SET,
-variables, CALL, GRSAVE or command extensions).
+reference, both licenses and the provenance present, DOS line ends, and
+each launcher the template for its game and within the launcher rules.
+The rules are an allowlist (`scripts/check-launcher`): every line must be
+`@ECHO OFF` (first), `REM`, `ECHO`, a label, `GOTO` to a label of the
+file, `IF [NOT] EXIST relative-path GOTO label`, `CD ZORK123`, `CD ..`, or
+`Z16` on the launcher's own story, in that order for the last three, with
+no `<`, `>`, `|` or `%` anywhere; so no absolute paths, PATH, SET,
+variables, CALL, FOR, other programs or command extensions.
 
 ## Tests
 
@@ -149,7 +154,8 @@ comparing): see [reference/README.md](reference/README.md).
 ## License
 
 The story files are © Microsoft, MIT license (`reference/*.LICENSE`,
-`LICENSE.TXT` in the ZIP). The walkthroughs come from z16's tests, MIT.
-Everything else here is MIT, [LICENSE](LICENSE). Zork is a trademark of
+`ZORK123\LICENSE.TXT` in the ZIP). The walkthroughs come from z16's
+tests, MIT. Everything else here, the launchers included, is MIT,
+[LICENSE](LICENSE), which the ZIP carries as `ZORK123\ZORK123.LIC`. Zork is a trademark of
 its owner; the license grants no trademark rights, and this project is
 not affiliated with or endorsed by Microsoft or Activision.

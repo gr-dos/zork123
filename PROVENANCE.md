@@ -59,7 +59,10 @@ commits, checks them against `stories.lock`, and compares them with
 
 ## This repository
 
-The scripts, Makefile, tests and documentation are MIT,
-[LICENSE](LICENSE). The walkthroughs in `tests/walkthroughs/` are z16's
+The scripts, Makefile, tests, documentation and the launchers
+(`ZORK1.BAT`, `ZORK2.BAT`, `ZORK3.BAT`, from `dist/LAUNCH.BAT`) are MIT,
+[LICENSE](LICENSE). The ZIP carries that notice as `ZORK123\ZORK123.LIC`
+(with DOS line ends; `check-dist` verifies it is otherwise identical),
+separate from Microsoft's `LICENSE.TXT` for the story files. The walkthroughs in `tests/walkthroughs/` are z16's
 (MIT, same copyright holder) at commit `c0a5f04` (z16 v0.01), with new
 header lines; they hold commands and short expected phrases only.

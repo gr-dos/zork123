@@ -157,10 +157,12 @@ notes() {
     epoch=$(git log -1 --format=%ct -- VERSION)
     {
         echo "The original Zork I, II and III story files (ZORK1.Z3, ZORK2.Z3,"
-        echo "ZORK3.Z3), unchanged, with their MIT license and provenance, in"
+        echo "ZORK3.Z3), unchanged, with Microsoft's MIT license and provenance, in"
         echo "ZORK123\\, and beside it the DOS launchers ZORK1.BAT, ZORK2.BAT and"
         echo "ZORK3.BAT: the ZIP is a games root (unpack it into C:\\GAMES, or any"
         echo "directory, and run ZORK1 there; Z16.EXE must be on the PATH)."
+        echo "The launchers and the packaging are zork123's own, under its MIT"
+        echo "license, ZORK123\\ZORK123.LIC."
         echo
         echo "Each game was played to its maximum score with z16 0.01 on the host"
         echo "and under DOSBox-X, and each launcher was run under DOSBox-X from the"

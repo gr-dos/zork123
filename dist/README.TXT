@@ -39,7 +39,8 @@ Files
 In ZORK123, with the three story files:
 
 README.TXT    this file
-LICENSE.TXT   the MIT license the story files are distributed under
+LICENSE.TXT   Microsoft's MIT license, for the story files
+ZORK123.LIC   zork123's MIT license, for the launchers and the packaging
 PROVENAN.TXT  where each file comes from: repository, commit, path,
               release, serial, checksum and SHA-256
 

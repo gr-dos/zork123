@@ -7,7 +7,7 @@
 |---|---|
 | `walk.sh` | Plays each walkthrough with the host build of the pinned z16 |
 | `dos.sh` | Under DOSBox-X (8086, CGA), with the release ZIP unpacked as `C:\GAMES` and the released `Z16.EXE` in `C:\DOS`: each walkthrough played to its end, each launcher run from `C:\GAMES` and from the games root moved to `D:\X\PLAY` (no `C:\GAMES` left), and a launcher run from the wrong directory |
-| `dist.sh` | `scripts/check-dist` against broken packages: missing, extra, non-8.3 and lower-case names, a changed story, launchers with LF ends, not from the template, or breaking the launcher rules (absolute and root paths, PATH, SET, variables, CALL, command extensions, parent directories, GRSAVE, no `CD ..`, a missing label) |
+| `dist.sh` | `scripts/check-dist` against broken packages: missing, extra, non-8.3 and lower-case names, a changed story, launchers with LF ends, not from the template, or breaking the launcher allowlist (`scripts/check-launcher`: absolute and root paths, PATH, SET, conditional SET or CD, IF ERRORLEVEL and `==`, FOR, other programs and games, Z16 twice or with options, the wrong order, variables, redirection in ECHO and REM, CALL, command extensions, parent directories, GRSAVE, labels missing, unknown or doubled, lower case); and missing, changed, LF-ended or swapped licenses (`LICENSE.TXT`, `ZORK123.LIC`) |
 | `walkthroughs/zorkN.txt` | A complete game: commands, with `# seed:` and `# expect:` lines |
 | `transcripts.sha256` | SHA-256 of each game's transcript with the pinned z16 |
 | `cache.sh` | The cached z16 (`make z16-exe`, `make z16-host`) against a changed, truncated or missing `z16.exe`, a download with the wrong SHA-256, changed, added and deleted source files, a changed host program and a tree at another commit; offline |

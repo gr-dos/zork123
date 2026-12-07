@@ -80,6 +80,35 @@ bad "rules: a parent directory"      's/^@ECHO OFF$/@ECHO OFF\nIF NOT EXIST ..\\
 bad "rules: GRSAVE"                  's/^@ECHO OFF$/@ECHO OFF\nREM\nECHO GRSAVE/'
 bad "rules: no CD .."                '/^CD \.\.$/d'
 bad "rules: a GOTO without its label" 's/^:END$/:FINISH/'
+# the allowlist (review of #6): forms the old token checks let through
+bad "rules: IF EXIST ... SET"        's/^@ECHO OFF$/@ECHO OFF\nIF EXIST SOMETHING SET FOO=OTHER/'
+bad "rules: IF EXIST ... GOTO unknown" 's/^@ECHO OFF$/@ECHO OFF\nIF EXIST SOMETHING GOTO UNKNOWN/'
+bad "rules: IF EXIST 8.3 GOTO unknown" 's/^@ECHO OFF$/@ECHO OFF\nIF EXIST ZORK123\\README.TXT GOTO UNKNOWN/'
+bad "rules: GOTO unknown"            's/^@ECHO OFF$/@ECHO OFF\nGOTO UNKNOWN/'
+bad "rules: IF ERRORLEVEL"           's/^@ECHO OFF$/@ECHO OFF\nIF ERRORLEVEL 1 GOTO END/'
+bad "rules: IF ==, another condition" 's/^@ECHO OFF$/@ECHO OFF\nIF A==A GOTO END/'
+bad "rules: IF EXIST ... CD"         's/^@ECHO OFF$/@ECHO OFF\nIF EXIST SOMETHING CD ZORK123/'
+bad "rules: FOR"                     's/^@ECHO OFF$/@ECHO OFF\nFOR X IN (A) DO ECHO X/'
+bad "rules: another program"         's/^@ECHO OFF$/@ECHO OFF\nDEL ZORK123\\README.TXT/'
+bad "rules: another game"            's/^Z16 \(.*\)$/Z16 \1\nZ16 ZORK9.Z3/'
+bad "rules: Z16 twice"               's/^Z16 \(.*\)$/Z16 \1\nZ16 \1/'
+bad "rules: Z16 with an option"      's/^Z16 /Z16 -M /'
+bad "rules: CD .. before Z16"        '/^CD \.\.$/d; s/^CD ZORK123$/CD ZORK123\nCD ../'
+bad "rules: ECHO redirected"         's/^ECHO \(.*\) not found\.$/ECHO \1 not found. >ERR.TXT/'
+bad "rules: REM piped"               's/^REM /REM | /'
+bad "rules: ECHO ON"                 's/^@ECHO OFF$/@ECHO OFF\nECHO ON/'
+bad "rules: a label twice"           's/^:END$/:END\n:END/'
+bad "rules: lower case"              's/^CD ZORK123$/cd ZORK123/'
+bad "rules: @ECHO OFF not first"     's/^@ECHO OFF$/REM\n@ECHO OFF/'
+bad "rules: a path with ."           's/^IF NOT EXIST ZORK123/IF NOT EXIST .\\ZORK123/'
+
+# the licenses (review of #6): Microsoft's for the stories, and this
+# repository's for the launchers and the packaging, both present
+refuse "licenses: ZORK123.LIC missing" 'rm ZORK123/ZORK123.LIC'
+refuse "licenses: ZORK123.LIC changed" 'sed -i "s/Graham Ollis/Someone Else/" ZORK123/ZORK123.LIC'
+refuse "licenses: ZORK123.LIC with LF ends" 'tr -d "\r" < ZORK123/ZORK123.LIC > x && mv x ZORK123/ZORK123.LIC'
+refuse "licenses: LICENSE.TXT replaced by ZORK123.LIC" 'cp ZORK123/ZORK123.LIC ZORK123/LICENSE.TXT'
+refuse "licenses: ZORK123.LIC replaced by LICENSE.TXT" 'cp ZORK123/LICENSE.TXT ZORK123/ZORK123.LIC'
 
 echo "dist tests: $pass passed, $fail failed"
 if [ "$fail" -ne 0 ] || [ "${KEEP:-0}" = 1 ]; then

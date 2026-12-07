@@ -5,11 +5,13 @@
 # the expected files in ZORK123/, that every name in it is an upper-case
 # DOS 8.3 name, that the story files are the reference binaries byte for
 # byte under their package names, that LICENSE.TXT is Microsoft's MIT
-# license (the upstream LICENSE with DOS line endings), that PROVENAN.TXT
-# names every pinned commit and SHA-256 in stories.lock, and that each
+# license for them (the upstream LICENSE with DOS line endings), that
+# ZORK123.LIC is this repository's MIT license, for the launchers and
+# the packaging (LICENSE with DOS line endings), that PROVENAN.TXT names
+# every pinned commit and SHA-256 in stories.lock, and that each
 # launcher is dist/LAUNCH.BAT for its game and keeps to the launcher
-# rules (relative paths only, plain DOS 4 batch: no PATH or SET, no
-# variables, no CALL, no command extensions).
+# rules (scripts/check-launcher: an allowlist of plain DOS 4 batch
+# statements, relative paths only).
 #
 # usage: scripts/check-dist zork123-VERSION.zip VERSION
 # Environment: ZORK123_LAUNCH_TEMPLATE, the launcher template to compare
@@ -37,6 +39,7 @@ $top/LICENSE.TXT
 $top/PROVENAN.TXT
 $top/README.TXT
 $top/ZORK1.Z3
+$top/ZORK123.LIC
 $top/ZORK2.Z3
 $top/ZORK3.Z3
 ZORK2.BAT
@@ -68,9 +71,24 @@ grep -v '^#' stories.lock | while read -r name repo commit path size sha release
   echo "ok: $package: reference/$name.z3 unchanged, notices and provenance present"
 done || fail=1
 
+# this repository's own license, for the launchers and the packaging,
+# beside (not instead of) Microsoft's
+if [ -f "$work/$top/ZORK123.LIC" ] &&
+   tr -d '\r' < "$work/$top/ZORK123.LIC" | cmp -s - LICENSE; then
+  grep -q '^Copyright (c) [0-9]* Graham Ollis' LICENSE ||
+    not_ok "LICENSE does not name Graham Ollis"
+  echo "ok: ZORK123.LIC is this repository's LICENSE"
+else
+  not_ok "ZORK123.LIC is not this repository's LICENSE"
+fi
+if [ -f "$work/$top/LICENSE.TXT" ] && [ -f "$work/$top/ZORK123.LIC" ] &&
+   cmp -s "$work/$top/LICENSE.TXT" "$work/$top/ZORK123.LIC"; then
+  not_ok "LICENSE.TXT and ZORK123.LIC are the same"
+fi
+
 # DOS text: every line of the text files and launchers ends in CR LF,
 # the last one included
-for f in $top/LICENSE.TXT $top/PROVENAN.TXT $top/README.TXT ZORK1.BAT ZORK2.BAT ZORK3.BAT; do
+for f in $top/LICENSE.TXT $top/ZORK123.LIC $top/PROVENAN.TXT $top/README.TXT ZORK1.BAT ZORK2.BAT ZORK3.BAT; do
   [ -f "$work/$f" ] || continue
   if tr -d '\r' < "$work/$f" | cmp -s - "$work/$f"; then
     not_ok "$f does not have DOS line endings"
@@ -89,22 +107,9 @@ for n in 1 2 3; do
   [ -f "$bat" ] || continue
   scripts/launcher $n "$version" < "${ZORK123_LAUNCH_TEMPLATE:-dist/LAUNCH.BAT}" | cmp -s - "$bat" ||
     not_ok "ZORK$n.BAT is not ${ZORK123_LAUNCH_TEMPLATE:-dist/LAUNCH.BAT} for game $n"
-  tr -d '\r' < "$bat" > "$work/bat.txt"
-  for line in '@ECHO OFF' 'CD ZORK123' "Z16 ZORK$n.Z3" 'CD ..'; do
-    grep -qxF "$line" "$work/bat.txt" || not_ok "ZORK$n.BAT lacks the line '$line'"
-  done
-  # an absolute path (drive or root), a parent other than CD .., an
-  # environment change, a variable, CALL, or a command extension
-  grep -v '^REM ' "$work/bat.txt" > "$work/code.txt"
-  if grep -Eiq '[A-Z]:|(^| )\\|%|^(PATH|SET|SETLOCAL|ENDLOCAL|CALL|PUSHD|POPD)( |$)|GRSAVE|/I( |$)|EXTENSIONS|^::' "$work/code.txt" ||
-     grep -v -x 'CD \.\.' "$work/code.txt" | grep -q '\.\.'; then
-    not_ok "ZORK$n.BAT breaks the launcher rules:"
-    cat "$work/code.txt"
-  fi
-  # GOTO targets exist
-  for label in $(sed -n 's/^GOTO \([A-Z]*\)$/\1/p' "$work/code.txt"); do
-    grep -qx ":$label" "$work/code.txt" || not_ok "ZORK$n.BAT: no label :$label"
-  done
+  scripts/check-launcher $n "$bat" || fail=1
+  # no GRSAVE override, even in a remark or message
+  ! grep -qi grsave "$bat" || not_ok "ZORK$n.BAT mentions GRSAVE"
 done
 [ $fail = 0 ] && echo "ok: ZORK1.BAT, ZORK2.BAT, ZORK3.BAT keep to the launcher rules"
 

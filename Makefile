@@ -45,7 +45,8 @@ endif
 export SOURCE_DATE_EPOCH
 
 STORIES := $(STAGE)/ZORK1.Z3 $(STAGE)/ZORK2.Z3 $(STAGE)/ZORK3.Z3
-TEXTS   := $(STAGE)/README.TXT $(STAGE)/PROVENAN.TXT $(STAGE)/LICENSE.TXT
+TEXTS   := $(STAGE)/README.TXT $(STAGE)/PROVENAN.TXT $(STAGE)/LICENSE.TXT \
+           $(STAGE)/ZORK123.LIC
 LAUNCH  := $(ROOT)/ZORK1.BAT $(ROOT)/ZORK2.BAT $(ROOT)/ZORK3.BAT
 REFS    := $(wildcard reference/*)
 
@@ -67,7 +68,12 @@ $(STAGE)/ZORK%.Z3: reference/zork%.z3 build/checked
 $(STAGE)/%.TXT: dist/%.TXT VERSION
 	@mkdir -p $(STAGE)
 	sed -e 's/@VERSION@/$(VERSION)/g' -e 's/$$/\r/' $< > $@
+# Microsoft's license, for the story files
 $(STAGE)/LICENSE.TXT: reference/zork1.LICENSE build/checked
+	@mkdir -p $(STAGE)
+	sed -e 's/$$/\r/' $< > $@
+# this repository's license, for the launchers and the packaging
+$(STAGE)/ZORK123.LIC: LICENSE
 	@mkdir -p $(STAGE)
 	sed -e 's/$$/\r/' $< > $@
 
@@ -79,7 +85,8 @@ $(ROOT)/ZORK%.BAT: dist/LAUNCH.BAT VERSION scripts/launcher
 
 stage: $(STORIES) $(TEXTS) $(LAUNCH)
 
-$(ZIP): $(STORIES) $(TEXTS) $(LAUNCH) scripts/mkzip scripts/check-dist scripts/launcher
+$(ZIP): $(STORIES) $(TEXTS) $(LAUNCH) scripts/mkzip scripts/check-dist scripts/check-launcher \
+        scripts/launcher LICENSE
 	@test -n "$(SOURCE_DATE_EPOCH)" || { echo 'no SOURCE_DATE_EPOCH: not a full git clone (git fetch --unshallow), so set it' >&2; exit 1; }
 	@mkdir -p $(DIST)
 	scripts/mkzip $@ $(ROOT)
