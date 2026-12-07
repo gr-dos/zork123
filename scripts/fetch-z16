@@ -8,6 +8,10 @@
 #   DIR/z16.exe the released DOS program, checked against its SHA-256,
 #               for the DOS tests under DOSBox-X
 #
+# Run before every use (the Makefile does): a copy already in DIR is
+# checked again each time, and fetched again (z16.exe) or restored (the
+# source) if it is not the pinned one.
+#
 # usage: scripts/fetch-z16 src|exe [DIR]     (default DIR: build/z16)
 #
 # Z16_EXE_URL, if set, is fetched instead of the release asset (a
@@ -33,10 +37,21 @@ src)
     git -C "$src" fetch -q --depth 1 \
       "${Z16_GIT_URL:-https://github.com/gr-dos/z16.git}" "$commit"
     git -C "$src" -c advice.detachedHead=false checkout -q FETCH_HEAD
-    # the object id is a hash of the tree: this is the pinned source
-    [ "$(git -C "$src" rev-parse HEAD)" = "$commit" ]
-    [ "$(cat "$src/VERSION")" = "$version" ]
   fi
+  # A tree already there may have been changed since: tracked files are
+  # restored to the commit and untracked ones removed (ignored ones, such
+  # as its build/, are kept; z16's make rebuilds from the restored files,
+  # which are newer).
+  if [ -n "$(git -C "$src" status --porcelain)" ]; then
+    echo "fetch-z16: $src differs from $commit; restoring:" >&2
+    git -C "$src" status --porcelain >&2
+    git -C "$src" reset -q --hard "$commit"
+    git -C "$src" clean -q -fd
+  fi
+  # the object id is a hash of the tree: this is the pinned source
+  [ "$(git -C "$src" rev-parse HEAD)" = "$commit" ]
+  [ -z "$(git -C "$src" status --porcelain)" ]
+  [ "$(cat "$src/VERSION")" = "$version" ]
   ;;
 exe)
   exe="$dir/z16.exe"

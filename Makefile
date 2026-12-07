@@ -1,11 +1,12 @@
 # Package the original Zork I, II and III story files (stories.lock) as
 # a reproducible release ZIP for z16 and GR-DOS.
-#   make                 stage build/stage/zork123-VERSION and write
+#   make                 stage build/stage/ZORK123 and write
 #                        build/dist/zork123-VERSION.zip and its .sha256
 #   make test            check the reference stories, the upstream copies,
-#                        the ZIP and its reproducibility, and play every
-#                        game to its maximum score with the pinned z16's
-#                        host build
+#                        the ZIP and its reproducibility, the z16 cache
+#                        and the release script, and play every game to
+#                        its maximum score with the pinned z16's host
+#                        build
 #   make test-dos        the same games with the released z16.exe under
 #                        DOSBox-X (an 8086)
 #   make check-upstream  download the stories again from their pinned
@@ -19,7 +20,10 @@
 
 VERSION := $(shell cat VERSION)
 NAME    := zork123-$(VERSION)
-STAGE   := build/stage/$(NAME)
+# the ZIP's one top-level directory: an 8.3 name, the same in every
+# version (the version is in the ZIP's name and README.TXT)
+TOP     := ZORK123
+STAGE   := build/stage/$(TOP)
 DIST    := build/dist
 ZIP     := $(DIST)/$(NAME).zip
 
@@ -75,9 +79,9 @@ dist: $(ZIP)
 test-repro: $(ZIP)
 	rm -rf build/repro && mkdir -p build/repro
 	cp -R $(STAGE) build/repro/
-	chmod -R go-rwx build/repro/$(NAME)
-	touch build/repro/$(NAME)/*
-	scripts/mkzip build/repro/$(NAME).zip build/repro/$(NAME)
+	chmod -R go-rwx build/repro/$(TOP)
+	touch build/repro/$(TOP)/*
+	scripts/mkzip build/repro/$(NAME).zip build/repro/$(TOP)
 	cmp $(ZIP) build/repro/$(NAME).zip
 	@echo "ok: $(NAME).zip is reproducible"
 
@@ -85,17 +89,30 @@ check-upstream:
 	scripts/fetch-upstream --compare build/upstream
 	scripts/check-stories build/upstream
 
-$(Z16HOST): scripts/fetch-z16
+# The pinned z16, checked on every run however recent the files are: a
+# cached z16.exe is fetched again unless it has the pinned SHA-256, the
+# source is restored to the pinned commit if it was changed, and the host
+# program is always built again from it (a few seconds), so neither a
+# changed source nor a changed program outlives the next run.
+z16-host:
 	scripts/fetch-z16 src $(Z16DIR)
-	$(MAKE) -C $(Z16DIR)/src host
+	$(MAKE) -C $(Z16DIR)/src -B host
 
-$(Z16EXE): scripts/fetch-z16
+z16-exe:
 	scripts/fetch-z16 exe $(Z16DIR)
 
-test: build/checked check-upstream $(ZIP) test-repro $(Z16HOST)
+# fetch-z16 against tampered copies, offline (tests/cache.sh)
+test-cache: z16-host z16-exe
+	sh tests/cache.sh $(Z16DIR)
+
+# scripts/release against a fake GitHub (tests/gh-stub)
+test-release: $(ZIP)
+	sh tests/release.sh
+
+test: build/checked check-upstream $(ZIP) test-repro test-cache test-release z16-host
 	sh tests/walk.sh $(Z16HOST) $(STAGE)
 
-test-dos: $(STORIES) $(Z16EXE)
+test-dos: $(STORIES) z16-exe
 	sh tests/dos.sh $(Z16EXE) $(STAGE)
 
 clean:
@@ -104,5 +121,6 @@ clean:
 distclean:
 	rm -rf build
 
-.PHONY: all stage dist test test-repro test-dos check-upstream clean distclean
+.PHONY: all stage dist test test-repro test-cache test-release test-dos check-upstream \
+        z16-host z16-exe clean distclean
 .DELETE_ON_ERROR:

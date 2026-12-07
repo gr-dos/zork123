@@ -9,10 +9,15 @@
 | `dos.sh` | Plays each walkthrough with the released `Z16.EXE` under DOSBox-X (8086, CGA), with 8.3 names, as on GR-DOS |
 | `walkthroughs/zorkN.txt` | A complete game: commands, with `# seed:` and `# expect:` lines |
 | `transcripts.sha256` | SHA-256 of each game's transcript with the pinned z16 |
+| `cache.sh` | The cached z16 (`make z16-exe`, `make z16-host`) against a changed, truncated or missing `z16.exe`, a download with the wrong SHA-256, changed, added and deleted source files, a changed host program and a tree at another commit; offline |
+| `release.sh`, `gh-stub` | `scripts/release` against a fake GitHub: a first release, an upload failing part way and the retry, a tag without a release, a missing asset, a complete release left alone, an asset that differs from the build, a published release without its tag, and API errors |
 
 `make test` also runs `scripts/check-stories` on `reference/`,
-`make check-upstream`, `scripts/check-dist` and the reproducibility
-check (`make test-repro`); see the README, "Tests".
+`make check-upstream`, `scripts/check-dist`, the reproducibility check
+(`make test-repro`), `make test-cache` and `make test-release`; see the
+README, "Tests". `dos.sh` fails if DOSBox-X itself fails or times out
+(`ZORK123_DOS_TIMEOUT`, default 1800 seconds), or if its batch file does
+not run to the end, and keeps its work directory then.
 
 ## The interpreter
 
@@ -47,7 +52,7 @@ DOS program is shown to play exactly the game the host build does. To
 record the file again (after changing the z16 pin):
 
     make build/z16/src/build/host/z16 stage
-    ZORK123_RECORD=1 sh tests/walk.sh build/z16/src/build/host/z16 build/stage/zork123-$(cat VERSION)
+    ZORK123_RECORD=1 sh tests/walk.sh build/z16/src/build/host/z16 build/stage/ZORK123
 
 The walkthroughs are z16's `tests/walkthroughs/zork{1,2,3}.txt` at
 `c0a5f04` (MIT, same copyright holder), with the header replaced: two

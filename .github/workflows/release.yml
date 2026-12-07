@@ -1,11 +1,19 @@
 name: release
 
 # main only changes by merging a pull request, so a push to main is a
-# merge. If VERSION names a version without a tag, package and test that
-# merge commit, tag it v<VERSION> and publish a release with
-# zork123-<VERSION>.zip and its .sha256. A push whose VERSION is already
-# tagged publishes nothing. Running the workflow by hand on main does the
-# same check, to retry a release.
+# merge. scripts/release decides what VERSION's release needs:
+#
+#   complete    nothing; the release is verified
+#   new         package and test this commit, then release it
+#   tag         a tag without a release (a failed earlier run): package
+#               and test the tag's commit, release it on that tag
+#   incomplete  a draft, or a release without an asset: package and test
+#               its commit again and add only what is missing (an asset
+#               already there must be byte for byte this build's)
+#
+# A release is made as a draft and published only once both assets are
+# uploaded, so a failed run leaves a draft for the next run to finish,
+# never a tag alone. Running the workflow by hand on main retries.
 
 on:
   push:
@@ -25,66 +33,57 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0  # the ZIP's time is that of the commit that last changed VERSION
+          fetch-depth: 0  # the tags, and the commit that last changed VERSION (the ZIP's time)
 
-      - name: Check version
-        id: version
+      - name: Release state
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ "$GITHUB_REF" != refs/heads/main ]; then
             echo "releases are made from main only, not $GITHUB_REF" >&2
             exit 1
           fi
+          # the script of this commit, whichever commit is built below
+          cp scripts/release "$RUNNER_TEMP/release"
           version=$(cat VERSION)
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
-            echo "v$version is already released"
-            echo "new=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "releasing v$version from $GITHUB_SHA"
-            echo "new=true" >> "$GITHUB_OUTPUT"
-          fi
+          "$RUNNER_TEMP/release" state "$version" > "$RUNNER_TEMP/state"
+          cat "$RUNNER_TEMP/state"
+          cat "$RUNNER_TEMP/state" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the commit to release
+        if: steps.release.outputs.state != 'complete'
+        env:
+          COMMIT: ${{ steps.release.outputs.commit }}
+        run: git checkout -q --detach "$COMMIT"
 
       - name: Install DOSBox-X
-        if: steps.version.outputs.new == 'true'
+        if: steps.release.outputs.state != 'complete'
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends dosbox-x
           dpkg-query -W dosbox-x
 
       - name: Package and test
-        if: steps.version.outputs.new == 'true'
+        if: steps.release.outputs.state != 'complete'
         run: |
           make
           make test
           make test-dos
 
-      - name: Create release
-        if: steps.version.outputs.new == 'true'
+      - name: Publish
+        if: steps.release.outputs.state != 'complete'
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          {
-            echo "The original Zork I, II and III story files (ZORK1.Z3, ZORK2.Z3,"
-            echo "ZORK3.Z3), unchanged, with their MIT license and provenance. Each"
-            echo "game was played to its maximum score with z16 0.01 on the host and"
-            echo "under DOSBox-X before release."
-            echo
-            echo "SHA-256 of zork123-$VERSION.zip (SOURCE_DATE_EPOCH=$(git log -1 --format=%ct -- VERSION), the time of the commit that last changed VERSION):"
-            echo
-            echo '```text'
-            cat "build/dist/zork123-$VERSION.zip.sha256"
-            echo '```'
-            echo
-            echo 'PROVENAN.TXT:'
-            echo
-            echo '```text'
-            tr -d '\r' < "build/stage/zork123-$VERSION/PROVENAN.TXT"
-            echo '```'
-          } > build/dist/notes.md
-          gh release create "v$VERSION" \
-            "build/dist/zork123-$VERSION.zip" \
-            "build/dist/zork123-$VERSION.zip.sha256" \
-            --target "$GITHUB_SHA" \
-            --title "zork123 $VERSION" \
-            --notes-file build/dist/notes.md
+          VERSION: ${{ steps.release.outputs.version }}
+          STATE: ${{ steps.release.outputs.state }}
+          COMMIT: ${{ steps.release.outputs.commit }}
+        run: '"$RUNNER_TEMP/release" publish "$VERSION" "$STATE" "$COMMIT"'
+
+      - name: Verify
+        if: steps.release.outputs.state == 'complete'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: '"$RUNNER_TEMP/release" verify "$VERSION"'

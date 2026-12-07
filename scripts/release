@@ -1,0 +1,228 @@
+#!/bin/sh
+#
+# Publish the GitHub release of VERSION safely, and retry a partial one.
+# .github/workflows/release.yml runs it on every push to main.
+#
+#   scripts/release state VERSION
+#       print state=... and commit=... (for $GITHUB_OUTPUT):
+#         complete    a published release vVERSION with both assets
+#         new         no tag and no release: release $GITHUB_SHA
+#         tag         a tag vVERSION but no release: release the tag's
+#                     commit, without moving the tag
+#         incomplete  a release that is a draft or lacks an asset: finish
+#                     it from the tag's commit (or, for a draft whose tag
+#                     is not made yet, its target commit)
+#   scripts/release publish VERSION STATE COMMIT
+#       with build/dist made and tested at COMMIT (HEAD), do what STATE
+#       needs, then verify
+#   scripts/release verify VERSION
+#       check that the release is complete and its .sha256 asset matches
+#       its ZIP asset
+#
+# A release is created as a draft, its assets uploaded, and only then
+# published, which is when GitHub creates the tag: a failure part way
+# leaves a draft, which the next run finishes. An asset already uploaded
+# is never replaced: it must be byte for byte the rebuilt one, or the run
+# fails. Any GitHub error other than "not found" fails the run.
+#
+# Environment: GITHUB_REPOSITORY (owner/name), GITHUB_SHA (for new),
+# GH (default gh), ZORK123_DIST (default build/dist).
+
+set -eu
+
+GH=${GH:-gh}
+repo=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}
+dist=${ZORK123_DIST:-build/dist}
+cmd=${1:?usage: scripts/release state|publish|verify VERSION ...}
+version=${2:?usage: scripts/release state|publish|verify VERSION ...}
+tag=v$version
+zip=zork123-$version.zip
+sum=$zip.sha256
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/zork123-release.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+
+die() { echo "release: $*" >&2; exit 1; }
+
+# api ARGS...: gh api, the body on standard output. Returns 4 for HTTP
+# 404; any other failure ends the run.
+api() {
+    if "$GH" api "$@" > "$tmp/api.out" 2> "$tmp/api.err"; then
+        cat "$tmp/api.out"
+        return 0
+    fi
+    if grep -q 'HTTP 404' "$tmp/api.err"; then
+        return 4
+    fi
+    cat "$tmp/api.err" >&2
+    die "gh api $* failed"
+}
+
+# The commit the tag names, or nothing if there is no tag.
+tag_commit() {
+    rc=0
+    api "repos/$repo/git/ref/tags/$tag" > "$tmp/ref" || rc=$?
+    [ "$rc" = 4 ] && return 0
+    [ "$rc" = 0 ] || die "looking up $tag failed"
+    obj=$(python3 -c '
+import json, sys
+ref, want = json.load(sys.stdin), "refs/tags/" + sys.argv[1]
+refs = ref if isinstance(ref, list) else [ref]
+for r in refs:
+    if r.get("ref") == want:
+        print(r["object"]["type"], r["object"]["sha"])
+' "$tag" < "$tmp/ref")
+    [ -n "$obj" ] || return 0
+    set -- $obj
+    case $1 in
+    commit) echo "$2" ;;
+    tag)    api "repos/$repo/git/tags/$2" |
+                python3 -c 'import json,sys; o=json.load(sys.stdin)["object"]; assert o["type"]=="commit"; print(o["sha"])' ||
+                die "$tag: cannot find its commit" ;;
+    *)      die "$tag names a $1, not a commit" ;;
+    esac
+}
+
+# Shell assignments describing the release of $tag, drafts included:
+# rel (number of them), draft, target, has_zip, has_sum.
+release_info() {
+    rc=0
+    api --paginate "repos/$repo/releases?per_page=100" > "$tmp/releases" || rc=$?
+    [ "$rc" = 0 ] || die "listing releases failed"
+    python3 -c '
+import json, sys
+tag, zipname, sumname = sys.argv[1:4]
+text, dec, pos, found = open(sys.argv[4]).read(), json.JSONDecoder(), 0, []
+while True:
+    while pos < len(text) and text[pos].isspace():
+        pos += 1
+    if pos >= len(text):
+        break
+    page, pos = dec.raw_decode(text, pos)
+    found += [r for r in page if r.get("tag_name") == tag]
+names = [a["name"] for r in found for a in r.get("assets", [])]
+r = found[0] if found else {}
+print("rel=%d" % len(found))
+print("draft=%s" % ("true" if r.get("draft") else "false"))
+print("target=%s" % "".join(c for c in r.get("target_commitish", "") if c.isalnum()))
+print("has_zip=%d" % (zipname in names))
+print("has_sum=%d" % (sumname in names))
+' "$tag" "$zip" "$sum" "$tmp/releases"
+}
+
+state() {
+    commit=$(tag_commit)
+    info=$(release_info) || exit 1
+    eval "$info"
+    [ "$rel" -le 1 ] || die "$rel releases are tagged $tag"
+    if [ "$rel" = 0 ]; then
+        if [ -z "$commit" ]; then
+            state=new
+            commit=${GITHUB_SHA:?GITHUB_SHA is not set}
+        else
+            state=tag
+        fi
+    else
+        if [ "$draft" = false ] && [ -z "$commit" ]; then
+            die "release $tag is published but there is no tag $tag"
+        fi
+        if [ "$draft" = false ] && [ "$has_zip" = 1 ] && [ "$has_sum" = 1 ]; then
+            state=complete
+        else
+            state=incomplete
+            [ -n "$commit" ] || commit=$target
+        fi
+    fi
+    echo "$commit" | grep -Eq '^[0-9a-f]{40}$' ||
+        die "$tag ($state): '$commit' is not a commit id"
+    echo "state=$state"
+    echo "commit=$commit"
+}
+
+verify() {
+    st=$(state) || exit 1
+    eval "$st"
+    [ "$state" = complete ] || die "release $tag is $state, not complete"
+    mkdir -p "$tmp/verify"
+    "$GH" release download "$tag" --repo "$repo" --dir "$tmp/verify" \
+        --pattern "$zip" --pattern "$sum"
+    (cd "$tmp/verify" && sha256sum -c "$sum") ||
+        die "release $tag: $sum does not match $zip"
+    echo "release $tag is complete: $zip, $sum, tag at $commit"
+}
+
+notes() {
+    epoch=$(git log -1 --format=%ct -- VERSION)
+    {
+        echo "The original Zork I, II and III story files (ZORK1.Z3, ZORK2.Z3,"
+        echo "ZORK3.Z3), unchanged, with their MIT license and provenance, in"
+        echo "ZORK123\\. Each game was played to its maximum score with z16 0.01"
+        echo "on the host and under DOSBox-X before release."
+        echo
+        echo "SHA-256 of $zip (SOURCE_DATE_EPOCH=$epoch, the time of the commit"
+        echo "that last changed VERSION):"
+        echo
+        echo '```text'
+        cat "$dist/$sum"
+        echo '```'
+        echo
+        echo 'PROVENAN.TXT:'
+        echo
+        echo '```text'
+        tr -d '\r' < build/stage/ZORK123/PROVENAN.TXT
+        echo '```'
+    } > "$tmp/notes.md"
+}
+
+publish() {
+    pstate=${3:?usage: scripts/release publish VERSION STATE COMMIT}
+    pcommit=${4:?usage: scripts/release publish VERSION STATE COMMIT}
+    [ "$(git rev-parse HEAD)" = "$pcommit" ] ||
+        die "HEAD is $(git rev-parse HEAD), not the commit to release, $pcommit"
+    [ "$(cat VERSION)" = "$version" ] || die "VERSION at $pcommit is not $version"
+    (cd "$dist" && sha256sum -c --quiet "$sum") || die "$dist/$sum does not match $zip"
+    st=$(state) || exit 1
+    eval "$st"
+    [ "$state" = "$pstate" ] && [ "$commit" = "$pcommit" ] ||
+        die "release $tag is now $state at $commit, not $pstate at $pcommit"
+    case $state in
+    complete)
+        ;;
+    new|tag)
+        notes
+        if [ "$state" = new ]; then where="--target $commit"; else where=--verify-tag; fi
+        "$GH" release create "$tag" --repo "$repo" --draft $where \
+            --title "zork123 $version" --notes-file "$tmp/notes.md"
+        ;;
+    esac
+    if [ "$state" != complete ]; then
+        info=$(release_info) || exit 1
+        eval "$info"
+        [ "$rel" = 1 ] || die "release $tag was not created"
+        for f in "$zip" "$sum"; do
+            if [ "$f" = "$zip" ]; then has=$has_zip; else has=$has_sum; fi
+            if [ "$has" = 1 ]; then
+                rm -rf "$tmp/remote" && mkdir -p "$tmp/remote"
+                "$GH" release download "$tag" --repo "$repo" --dir "$tmp/remote" --pattern "$f"
+                cmp -s "$tmp/remote/$f" "$dist/$f" ||
+                    die "release $tag already has a $f that is not this build's; not replacing it"
+                echo "release $tag already has $f, the same as this build's"
+            else
+                "$GH" release upload "$tag" --repo "$repo" "$dist/$f"
+                echo "uploaded $f to release $tag"
+            fi
+        done
+        if [ "$draft" = true ]; then
+            "$GH" release edit "$tag" --repo "$repo" --draft=false
+            echo "published release $tag"
+        fi
+    fi
+    verify
+}
+
+case $cmd in
+state)   state ;;
+publish) publish "$@" ;;
+verify)  verify ;;
+*)       die "unknown command $cmd" ;;
+esac

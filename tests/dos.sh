@@ -12,7 +12,9 @@
 # program plays exactly the game the host build does.
 #
 # usage: tests/dos.sh Z16.EXE STORYDIR
-# Environment: DOSBOX (default dosbox-x), KEEP=1 keeps the work directory.
+# Environment: DOSBOX (default dosbox-x), KEEP=1 keeps the work directory
+# (it is always kept when a check fails), ZORK123_DOS_TIMEOUT (seconds,
+# default 1800).
 
 set -u
 
@@ -68,13 +70,33 @@ for n in 1 2 3; do
     printf 'z16 -s %s ZORK%s.Z3 <ZORK%s.IN >O%s.TXT\r\ncall rc %s\r\n' \
         "$seed" "$n" "$n" "$n" "$n" >> "$work/RUN.BAT"
 done
+# the batch file ran to its end
+printf 'echo done >c:\\done.txt\r\n' >> "$work/RUN.BAT"
 
-SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy timeout 1800 \
+# DOSBox-X itself must succeed: a crash, or the timeout (status 124),
+# fails the run even if the games' files are there
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy timeout "${ZORK123_DOS_TIMEOUT:-1800}" \
     "$DOSBOX" -defaultconf -silent -nogui -nomenu \
     -set "dosbox machine=cga" -set "cpu cputype=8086" \
     -set "cpu core=normal" -set "cpu cycles=max" \
     -c "mount c \"$work\"" -c "c:" -c "RUN.BAT" -c "exit" \
     > "$work/dosbox.log" 2>&1
+dosbox_rc=$?
+if [ "$dosbox_rc" = 0 ]; then
+    ok "$DOSBOX exited 0"
+else
+    case $dosbox_rc in
+    124) not_ok "$DOSBOX timed out" ;;
+    *)   not_ok "$DOSBOX exited $dosbox_rc" ;;
+    esac
+    echo "    last lines of $work/dosbox.log:"
+    tail -20 "$work/dosbox.log" | sed 's/^/    /'
+fi
+if ls "$work"/[Dd][Oo][Nn][Ee].[Tt][Xx][Tt] >/dev/null 2>&1; then
+    ok "RUN.BAT ran to its end"
+else
+    not_ok "RUN.BAT did not run to its end"
+fi
 
 : > "$work/transcripts.sha256"
 for n in 1 2 3; do

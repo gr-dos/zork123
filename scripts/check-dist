@@ -1,11 +1,11 @@
 #!/bin/sh
 #
 # Check a release ZIP: its .sha256 file, that it holds exactly the
-# expected files under zork123-VERSION/, that the story files are the
-# reference binaries byte for byte under their package names, that
-# LICENSE.TXT is Microsoft's MIT license (the upstream LICENSE with DOS
-# line endings), and that PROVENAN.TXT names every pinned commit and
-# SHA-256 in stories.lock.
+# expected files under ZORK123/, that every name in it is an upper-case
+# DOS 8.3 name, that the story files are the reference binaries byte for
+# byte under their package names, that LICENSE.TXT is Microsoft's MIT
+# license (the upstream LICENSE with DOS line endings), and that
+# PROVENAN.TXT names every pinned commit and SHA-256 in stories.lock.
 #
 # usage: scripts/check-dist zork123-VERSION.zip VERSION
 
@@ -13,7 +13,7 @@ set -eu
 
 zip=$1
 version=$2
-top=zork123-$version
+top=ZORK123
 fail=0
 not_ok() { echo "not ok: $*"; fail=1; }
 
@@ -34,6 +34,12 @@ $top/ZORK2.Z3
 $top/ZORK3.Z3"
 got=$(unzip -Z1 "$zip")
 [ "$got" = "$want" ] || { not_ok "entries differ:"; echo "$got"; }
+for entry in $got; do
+  for part in $(echo "$entry" | tr / ' '); do
+    echo "$part" | grep -Eq '^[A-Z0-9_-]{1,8}(\.[A-Z0-9_-]{1,3})?$' ||
+      not_ok "$entry: '$part' is not an 8.3 name"
+  done
+done
 
 [ -f "$work/$top/README.TXT" ] && grep -q "zork123 $version" "$work/$top/README.TXT" ||
   not_ok "README.TXT does not name zork123 $version"

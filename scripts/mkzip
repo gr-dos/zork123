@@ -1,7 +1,7 @@
 #!/usr/bin/env perl
 #
 # Write a reproducible ZIP of DIR, under DIR's own name (the archive of
-# build/stage/zork123-0.01 unpacks to zork123-0.01/), as GR-DOS's
+# build/stage/ZORK123 unpacks to ZORK123/), as GR-DOS's
 # scripts/mkzip does:
 #
 #   - entries in sorted order, each directory before its contents;

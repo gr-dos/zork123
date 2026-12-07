@@ -20,7 +20,8 @@ why the license covers it, is in [PROVENANCE.md](PROVENANCE.md).
 
 Download `zork123-VERSION.zip` from the
 [releases](https://github.com/gr-dos/zork123/releases) and check it
-against its `.sha256`. It unpacks to `zork123-VERSION/`:
+against its `.sha256`. It unpacks to `ZORK123\` (the same directory in
+every version; `README.TXT` names the version):
 
 | File | What |
 |---|---|
@@ -29,7 +30,8 @@ against its `.sha256`. It unpacks to `zork123-VERSION/`:
 | `LICENSE.TXT` | Microsoft's MIT license for the story files |
 | `PROVENAN.TXT` | repository, commit, path, release, serial, checksum and SHA-256 of each |
 
-The text files have DOS line ends and every name is 8.3. No interpreter
+The text files have DOS line ends and every name, the directory's too,
+is 8.3. No interpreter
 is included. With z16 0.01 or later on DOS or GR-DOS:
 
     Z16 ZORK1.Z3
@@ -49,7 +51,7 @@ python3:
 `make` checks the committed copies in `reference/` against
 [`stories.lock`](stories.lock) (size, SHA-256, and the Z-machine header:
 version, release, serial, length and checksum, recomputed), copies them
-under their package names into `build/stage/zork123-VERSION/` with the
+under their package names into `build/stage/ZORK123/` with the
 text files from `dist/`, and writes the ZIP with `scripts/mkzip`. It
 downloads nothing.
 
@@ -71,9 +73,10 @@ needs `dosbox-x`. See [tests/README.md](tests/README.md).
 | | `make test` (host) | `make test-dos` (DOS) |
 |---|---|---|
 | Stories | `reference/` against `stories.lock`, and downloaded again from each pinned upstream commit and compared (`make check-upstream`) | — |
-| Package | the ZIP checked, then rebuilt from a copy of the tree with other modes and times and compared byte for byte | — |
-| Interpreter | z16 at the commit of its v0.01 release, host build (`scripts/fetch-z16 src`) | the released `z16.exe` 0.01, SHA-256 pinned (`scripts/fetch-z16 exe`) |
-| Machine | Linux | DOSBox-X, an 8086 with CGA |
+| Package | the ZIP checked (entries, 8.3 names, contents), then rebuilt from a copy of the tree with other modes and times and compared byte for byte | — |
+| Interpreter | z16 at the commit of its v0.01 release, host build (`scripts/fetch-z16 src`), rebuilt every run from a source tree restored to that commit if it was changed | the released `z16.exe` 0.01, SHA-256 pinned (`scripts/fetch-z16 exe`), checked every run and fetched again if it differs |
+| Caches and release | `tests/cache.sh`: tampered, truncated and wrong-commit z16 caches are not used; `tests/release.sh`: `scripts/release` against a fake GitHub | — |
+| Machine | Linux | DOSBox-X, an 8086 with CGA; its own exit status (crash, timeout) is checked too |
 | Games | the package's `ZORK1.Z3`, `ZORK2.Z3`, `ZORK3.Z3`, each played to its end: exit status 0, the winning text and 350 of 350, 400 of 400, 7 of 7 | the same |
 | Determinism | each game twice, identical; transcript SHA-256s in `tests/transcripts.sha256` | the DOS transcripts are the host ones, byte for byte (after CR LF) |
 
@@ -85,9 +88,22 @@ push to `main`; its `test` job must pass before a pull request can merge.
 `main` is protected: changes come only through pull requests, merged
 with a regular merge commit after CI passes, for administrators too; no
 force pushes or deletion. To release, change `VERSION` in a pull
-request. When it is merged, `.github/workflows/release.yml` packages
-and tests the merge commit again and, if `vVERSION` is not yet a tag,
-publishes a release with `zork123-VERSION.zip` and its `.sha256`.
+request. When it is merged, `.github/workflows/release.yml` runs
+`scripts/release`, which looks at the tag `vVERSION` and its release:
+
+| State | What happens |
+|---|---|
+| complete (published, both assets) | nothing; the `.sha256` asset is checked against the ZIP asset |
+| new (no tag, no release) | the merge commit is packaged and tested and released |
+| tag (a tag, no release) | the tag's commit is packaged, tested and released on that tag, which is not moved |
+| incomplete (a draft, or an asset missing) | its commit is packaged and tested again and only the missing assets are added |
+
+A release is created as a draft and published, which creates the tag,
+only when `zork123-VERSION.zip` and its `.sha256` are both uploaded; a
+failed run leaves a draft that the next run (or running the workflow by
+hand) finishes. An asset already uploaded is never replaced: it must be
+byte for byte the rebuilt one, or the run fails. Any GitHub API error
+other than "not found" fails the run.
 
 ## Reference fixtures
 
