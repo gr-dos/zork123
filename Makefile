@@ -1,14 +1,18 @@
 # Package the original Zork I, II and III story files (stories.lock) as
 # a reproducible release ZIP for z16 and GR-DOS.
-#   make                 stage build/stage/ZORK123 and write
-#                        build/dist/zork123-VERSION.zip and its .sha256
+#   make                 stage the games root in build/stage/root (the
+#                        launchers ZORK1.BAT, ZORK2.BAT and ZORK3.BAT
+#                        beside the resource directory ZORK123) and
+#                        write build/dist/zork123-VERSION.zip and its
+#                        .sha256
 #   make test            check the reference stories, the upstream copies,
 #                        the ZIP and its reproducibility, the z16 cache
 #                        and the release script, and play every game to
 #                        its maximum score with the pinned z16's host
 #                        build
 #   make test-dos        the same games with the released z16.exe under
-#                        DOSBox-X (an 8086)
+#                        DOSBox-X (an 8086), directly and through the
+#                        ZIP's launchers, in place and relocated
 #   make check-upstream  download the stories again from their pinned
 #                        upstream commits and compare with reference/
 #   make clean           remove what make wrote (fetched z16 is kept)
@@ -20,10 +24,13 @@
 
 VERSION := $(shell cat VERSION)
 NAME    := zork123-$(VERSION)
-# the ZIP's one top-level directory: an 8.3 name, the same in every
-# version (the version is in the ZIP's name and README.TXT)
+# The ZIP's root is a games root (GR-DOS's GAMES, gr-dos/gr-dos#133):
+# the launchers, and beside them the resource directory, an 8.3 name
+# that is the same in every version (the version is in the ZIP's name
+# and README.TXT).
+ROOT    := build/stage/root
 TOP     := ZORK123
-STAGE   := build/stage/$(TOP)
+STAGE   := $(ROOT)/$(TOP)
 DIST    := build/dist
 ZIP     := $(DIST)/$(NAME).zip
 
@@ -38,7 +45,9 @@ endif
 export SOURCE_DATE_EPOCH
 
 STORIES := $(STAGE)/ZORK1.Z3 $(STAGE)/ZORK2.Z3 $(STAGE)/ZORK3.Z3
-TEXTS   := $(STAGE)/README.TXT $(STAGE)/PROVENAN.TXT $(STAGE)/LICENSE.TXT
+TEXTS   := $(STAGE)/README.TXT $(STAGE)/PROVENAN.TXT $(STAGE)/LICENSE.TXT \
+           $(STAGE)/ZORK123.LIC
+LAUNCH  := $(ROOT)/ZORK1.BAT $(ROOT)/ZORK2.BAT $(ROOT)/ZORK3.BAT
 REFS    := $(wildcard reference/*)
 
 Z16DIR  := build/z16
@@ -59,16 +68,28 @@ $(STAGE)/ZORK%.Z3: reference/zork%.z3 build/checked
 $(STAGE)/%.TXT: dist/%.TXT VERSION
 	@mkdir -p $(STAGE)
 	sed -e 's/@VERSION@/$(VERSION)/g' -e 's/$$/\r/' $< > $@
+# Microsoft's license, for the story files
 $(STAGE)/LICENSE.TXT: reference/zork1.LICENSE build/checked
 	@mkdir -p $(STAGE)
 	sed -e 's/$$/\r/' $< > $@
+# this repository's license, for the launchers and the packaging
+$(STAGE)/ZORK123.LIC: LICENSE
+	@mkdir -p $(STAGE)
+	sed -e 's/$$/\r/' $< > $@
 
-stage: $(STORIES) $(TEXTS)
+# The launchers, from dist/LAUNCH.BAT: @N@ is the game's number, @GAME@
+# its Roman numeral; CR LF line ends.
+$(ROOT)/ZORK%.BAT: dist/LAUNCH.BAT VERSION scripts/launcher
+	@mkdir -p $(ROOT)
+	scripts/launcher $* $(VERSION) < $< > $@
 
-$(ZIP): $(STORIES) $(TEXTS) scripts/mkzip scripts/check-dist
+stage: $(STORIES) $(TEXTS) $(LAUNCH)
+
+$(ZIP): $(STORIES) $(TEXTS) $(LAUNCH) scripts/mkzip scripts/check-dist scripts/check-launcher \
+        scripts/launcher LICENSE
 	@test -n "$(SOURCE_DATE_EPOCH)" || { echo 'no SOURCE_DATE_EPOCH: not a full git clone (git fetch --unshallow), so set it' >&2; exit 1; }
 	@mkdir -p $(DIST)
-	scripts/mkzip $@ $(STAGE)
+	scripts/mkzip $@ $(ROOT)
 	cd $(DIST) && sha256sum $(NAME).zip > $(NAME).zip.sha256
 	scripts/check-dist $@ $(VERSION)
 
@@ -78,10 +99,10 @@ dist: $(ZIP)
 # umask, must be the same bytes.
 test-repro: $(ZIP)
 	rm -rf build/repro && mkdir -p build/repro
-	cp -R $(STAGE) build/repro/
-	chmod -R go-rwx build/repro/$(TOP)
-	touch build/repro/$(TOP)/*
-	scripts/mkzip build/repro/$(NAME).zip build/repro/$(TOP)
+	cp -R $(ROOT) build/repro/root
+	chmod -R go-rwx build/repro/root
+	find build/repro/root -exec touch {} +
+	scripts/mkzip build/repro/$(NAME).zip build/repro/root
 	cmp $(ZIP) build/repro/$(NAME).zip
 	@echo "ok: $(NAME).zip is reproducible"
 
@@ -109,11 +130,15 @@ test-cache: z16-host z16-exe
 test-release: $(ZIP)
 	sh tests/release.sh
 
-test: build/checked check-upstream $(ZIP) test-repro test-cache test-release z16-host
+# scripts/check-dist against broken packages (tests/dist.sh)
+test-dist: $(ZIP)
+	sh tests/dist.sh
+
+test: build/checked check-upstream $(ZIP) test-repro test-dist test-cache test-release z16-host
 	sh tests/walk.sh $(Z16HOST) $(STAGE)
 
-test-dos: $(STORIES) z16-exe
-	sh tests/dos.sh $(Z16EXE) $(STAGE)
+test-dos: $(ZIP) z16-exe
+	sh tests/dos.sh $(Z16EXE) $(ZIP)
 
 clean:
 	rm -rf build/stage build/dist build/repro build/upstream build/checked
@@ -121,6 +146,6 @@ clean:
 distclean:
 	rm -rf build
 
-.PHONY: all stage dist test test-repro test-cache test-release test-dos check-upstream \
+.PHONY: all stage dist test test-repro test-dist test-cache test-release test-dos check-upstream \
         z16-host z16-exe clean distclean
 .DELETE_ON_ERROR:

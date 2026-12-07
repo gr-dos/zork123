@@ -1,13 +1,21 @@
 #!/bin/sh
 #
-# Check a release ZIP: its .sha256 file, that it holds exactly the
-# expected files under ZORK123/, that every name in it is an upper-case
+# Check a release ZIP, a games root: its .sha256 file, that it holds
+# exactly the launchers ZORK1.BAT, ZORK2.BAT and ZORK3.BAT at its root and
+# the expected files in ZORK123/, that every name in it is an upper-case
 # DOS 8.3 name, that the story files are the reference binaries byte for
 # byte under their package names, that LICENSE.TXT is Microsoft's MIT
-# license (the upstream LICENSE with DOS line endings), and that
-# PROVENAN.TXT names every pinned commit and SHA-256 in stories.lock.
+# license for them (the upstream LICENSE with DOS line endings), that
+# ZORK123.LIC is this repository's MIT license, for the launchers and
+# the packaging (LICENSE with DOS line endings), that PROVENAN.TXT names
+# every pinned commit and SHA-256 in stories.lock, and that each
+# launcher is dist/LAUNCH.BAT for its game and keeps to the launcher
+# rules (scripts/check-launcher: an allowlist of plain DOS 4 batch
+# statements, relative paths only).
 #
 # usage: scripts/check-dist zork123-VERSION.zip VERSION
+# Environment: ZORK123_LAUNCH_TEMPLATE, the launcher template to compare
+# with (default dist/LAUNCH.BAT; tests/dist.sh).
 
 set -eu
 
@@ -25,13 +33,17 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/zork123-dist.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 unzip -q "$zip" -d "$work"
 
-want="$top/
+want="ZORK1.BAT
+$top/
 $top/LICENSE.TXT
 $top/PROVENAN.TXT
 $top/README.TXT
 $top/ZORK1.Z3
+$top/ZORK123.LIC
 $top/ZORK2.Z3
-$top/ZORK3.Z3"
+$top/ZORK3.Z3
+ZORK2.BAT
+ZORK3.BAT"
 got=$(unzip -Z1 "$zip")
 [ "$got" = "$want" ] || { not_ok "entries differ:"; echo "$got"; }
 for entry in $got; do
@@ -59,15 +71,47 @@ grep -v '^#' stories.lock | while read -r name repo commit path size sha release
   echo "ok: $package: reference/$name.z3 unchanged, notices and provenance present"
 done || fail=1
 
-# DOS text: every line of the text files ends in CR LF
-for f in LICENSE.TXT PROVENAN.TXT README.TXT; do
-  if [ -f "$work/$top/$f" ] && tr -d '\r' < "$work/$top/$f" | cmp -s - "$work/$top/$f"; then
+# this repository's own license, for the launchers and the packaging,
+# beside (not instead of) Microsoft's
+if [ -f "$work/$top/ZORK123.LIC" ] &&
+   tr -d '\r' < "$work/$top/ZORK123.LIC" | cmp -s - LICENSE; then
+  grep -q '^Copyright (c) [0-9]* Graham Ollis' LICENSE ||
+    not_ok "LICENSE does not name Graham Ollis"
+  echo "ok: ZORK123.LIC is this repository's LICENSE"
+else
+  not_ok "ZORK123.LIC is not this repository's LICENSE"
+fi
+if [ -f "$work/$top/LICENSE.TXT" ] && [ -f "$work/$top/ZORK123.LIC" ] &&
+   cmp -s "$work/$top/LICENSE.TXT" "$work/$top/ZORK123.LIC"; then
+  not_ok "LICENSE.TXT and ZORK123.LIC are the same"
+fi
+
+# DOS text: every line of the text files and launchers ends in CR LF,
+# the last one included
+for f in $top/LICENSE.TXT $top/ZORK123.LIC $top/PROVENAN.TXT $top/README.TXT ZORK1.BAT ZORK2.BAT ZORK3.BAT; do
+  [ -f "$work/$f" ] || continue
+  if tr -d '\r' < "$work/$f" | cmp -s - "$work/$f"; then
     not_ok "$f does not have DOS line endings"
   fi
-  if grep -q "$(printf '[^\r]$')" "$work/$top/$f" 2>/dev/null; then
+  if grep -q "$(printf '[^\r]$')" "$work/$f" || grep -q "$(printf '^$')" "$work/$f"; then
     not_ok "$f has a line without CR LF"
   fi
+  [ "$(tail -c 2 "$work/$f" | od -An -c | tr -d ' ')" = '\r\n' ] ||
+    not_ok "$f does not end in CR LF"
 done
+
+# The launchers: each is the template for its game, and keeps to the
+# rules whatever the template says.
+for n in 1 2 3; do
+  bat=$work/ZORK$n.BAT
+  [ -f "$bat" ] || continue
+  scripts/launcher $n "$version" < "${ZORK123_LAUNCH_TEMPLATE:-dist/LAUNCH.BAT}" | cmp -s - "$bat" ||
+    not_ok "ZORK$n.BAT is not ${ZORK123_LAUNCH_TEMPLATE:-dist/LAUNCH.BAT} for game $n"
+  scripts/check-launcher $n "$bat" || fail=1
+  # no GRSAVE override, even in a remark or message
+  ! grep -qi grsave "$bat" || not_ok "ZORK$n.BAT mentions GRSAVE"
+done
+[ $fail = 0 ] && echo "ok: ZORK1.BAT, ZORK2.BAT, ZORK3.BAT keep to the launcher rules"
 
 [ $fail = 0 ] && echo "ok: $zip"
 exit $fail

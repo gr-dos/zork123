@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+#
+# Check a launcher, ZORKN.BAT, against the launcher rules: an allowlist
+# of plain DOS 4 batch statements, whatever the template says. Every
+# line, its CR LF removed, must be one of:
+#
+#   @ECHO OFF                      the first line, and only there
+#   REM [TEXT]                     a remark
+#   ECHO TEXT                      a message
+#   :LABEL                         a label, defined once
+#   GOTO LABEL                     to a label of this file
+#   IF [NOT] EXIST PATH GOTO LABEL the only conditional form
+#   CD ZORK123                     into the resource directory
+#   CD ..                          back to the games root
+#   Z16 ZORKN.Z3                   this launcher's own game, once
+#
+# LABEL is a letter and up to seven letters or digits. PATH is relative:
+# 8.3 names joined by \, no drive, no leading \, no "." or "..". TEXT is
+# printable ASCII without < > | or % (DOS redirects even in REM and ECHO
+# lines, and % is a variable); ECHO's is not ON or OFF. Everything is
+# upper case, as in the template. Anything else (SET, PATH, CALL, a
+# variable, an absolute path, FOR, IF with another condition or
+# command, command extensions) is refused. The order must also be
+# right: CD ZORK123, then Z16, then CD ..
+#
+# usage: scripts/check-launcher N ZORKN.BAT
+
+import re
+import sys
+
+NAME83 = r"[A-Z0-9_-]{1,8}(?:\.[A-Z0-9_-]{1,3})?"
+LABEL = r"[A-Z][A-Z0-9]{0,7}"
+RELPATH = rf"{NAME83}(?:\\{NAME83})*"
+TEXT = r"[ -~]*"            # printable ASCII; < > | % refused below
+
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit("usage: scripts/check-launcher N ZORKN.BAT")
+    n, path = sys.argv[1], sys.argv[2]
+    name = path.rsplit("/", 1)[-1]
+    data = open(path, "rb").read()
+    errors = []
+
+    def bad(lineno, msg):
+        errors.append(f"{name}:{lineno}: {msg}")
+
+    try:
+        text = data.decode("ascii")
+    except UnicodeDecodeError:
+        print(f"not ok: {name}: not ASCII")
+        sys.exit(1)
+    lines = text.replace("\r\n", "\n").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+
+    forms = [
+        ("remark", rf"REM(?: ({TEXT}))?"),
+        ("echo", rf"ECHO ({TEXT})"),
+        ("label", rf":({LABEL})"),
+        ("goto", rf"GOTO ({LABEL})"),
+        ("if", rf"IF (?:NOT )?EXIST ({RELPATH}) GOTO ({LABEL})"),
+        ("cd-in", r"CD ZORK123"),
+        ("cd-out", r"CD \.\."),
+        ("run", rf"Z16 ZORK{n}\.Z3"),
+    ]
+    labels, targets, seen = {}, [], []
+    for i, line in enumerate(lines, 1):
+        if i == 1:
+            if line != "@ECHO OFF":
+                bad(i, "the first line is not '@ECHO OFF'")
+            continue
+        for kind, rx in forms:
+            m = re.fullmatch(rx, line)
+            if m:
+                break
+        else:
+            bad(i, f"not an allowed statement: {line!r}")
+            continue
+        seen.append(kind)
+        if kind in ("remark", "echo"):
+            t = m.group(1) or ""
+            if re.search(r"[<>|%]", t):
+                bad(i, f"< > | or % in {line!r}")
+            if kind == "echo" and t.strip() in ("ON", "OFF", ""):
+                bad(i, f"ECHO {t.strip()} changes echoing")
+        elif kind == "label":
+            if m.group(1) in labels:
+                bad(i, f"label :{m.group(1)} defined twice")
+            labels[m.group(1)] = i
+        elif kind == "goto":
+            targets.append((i, m.group(1)))
+        elif kind == "if":
+            targets.append((i, m.group(2)))
+
+    for i, label in targets:
+        if label not in labels:
+            bad(i, f"GOTO {label}: no label :{label}")
+    for kind, what in (("cd-in", "CD ZORK123"), ("run", f"Z16 ZORK{n}.Z3"),
+                       ("cd-out", "CD ..")):
+        if seen.count(kind) != 1:
+            bad(0, f"'{what}' {seen.count(kind)} times, not once")
+    order = [k for k in seen if k in ("cd-in", "run", "cd-out")]
+    if len(order) == 3 and order != ["cd-in", "run", "cd-out"]:
+        bad(0, "not CD ZORK123, then Z16, then CD ..")
+
+    for e in errors:
+        print(f"not ok: {e}")
+    sys.exit(1 if errors else 0)
+
+
+main()

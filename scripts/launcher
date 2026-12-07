@@ -1,0 +1,21 @@
+#!/bin/sh
+#
+# Write the DOS launcher of game N (1, 2 or 3) from the template on
+# standard input (dist/LAUNCH.BAT) to standard output: @N@ becomes N,
+# @GAME@ its Roman numeral, @VERSION@ VERSION, and every line ends in
+# CR LF. scripts/check-dist uses it too, to check the ZIP's launchers.
+#
+# usage: scripts/launcher N VERSION < dist/LAUNCH.BAT > ZORKN.BAT
+
+set -eu
+
+n=$1
+version=$2
+case $n in
+1) game=I ;;
+2) game=II ;;
+3) game=III ;;
+*) echo "launcher: no game $n" >&2; exit 1 ;;
+esac
+sed -e "s/@N@/$n/g" -e "s/@GAME@/$game/g" -e "s/@VERSION@/$version/g" \
+    -e 's/$/\r/'

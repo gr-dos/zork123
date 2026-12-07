@@ -20,23 +20,53 @@ why the license covers it, is in [PROVENANCE.md](PROVENANCE.md).
 
 Download `zork123-VERSION.zip` from the
 [releases](https://github.com/gr-dos/zork123/releases) and check it
-against its `.sha256`. It unpacks to `ZORK123\` (the same directory in
-every version; `README.TXT` names the version):
+against its `.sha256`. Since 0.02 the ZIP is a *games root*, following
+GR-DOS's game package convention (gr-dos/gr-dos#133): launchers at its
+root, beside the game's own resource directory, `ZORK123\` (the same
+name in every version; `README.TXT` names the version):
 
 | File | What |
 |---|---|
-| `ZORK1.Z3`, `ZORK2.Z3`, `ZORK3.Z3` | the story files |
-| `README.TXT` | how to play them |
-| `LICENSE.TXT` | Microsoft's MIT license for the story files |
-| `PROVENAN.TXT` | repository, commit, path, release, serial, checksum and SHA-256 of each |
+| `ZORK1.BAT`, `ZORK2.BAT`, `ZORK3.BAT` | the launchers |
+| `ZORK123\ZORK1.Z3`, `ZORK2.Z3`, `ZORK3.Z3` | the story files |
+| `ZORK123\README.TXT` | how to play them |
+| `ZORK123\LICENSE.TXT` | Microsoft's MIT license for the story files |
+| `ZORK123\ZORK123.LIC` | this repository's MIT license, for the launchers and the packaging |
+| `ZORK123\PROVENAN.TXT` | repository, commit, path, release, serial, checksum and SHA-256 of each |
 
-The text files have DOS line ends and every name, the directory's too,
-is 8.3. No interpreter
-is included. With z16 0.01 or later on DOS or GR-DOS:
+Every name is 8.3, and the launchers and text files have DOS line ends.
+No interpreter is included. Unpack the ZIP into the games root (on
+GR-DOS, `C:\GAMES`), and with z16 0.01 or later on the PATH (GR-DOS
+keeps it in `C:\DOS`), run a game from there:
 
-    Z16 ZORK1.Z3
+    C:\GAMES>ZORK1
 
-Any interpreter for V3 stories (Frotz, for example) plays them too.
+Each launcher ([`dist/LAUNCH.BAT`](dist/LAUNCH.BAT)) is a plain DOS 4
+batch file:
+
+```bat
+@ECHO OFF
+REM zork123 0.02: Zork I. Run from the directory that holds ZORK123.
+IF NOT EXIST ZORK123\ZORK1.Z3 GOTO MISSING
+CD ZORK123
+Z16 ZORK1.Z3
+CD ..
+GOTO END
+:MISSING
+ECHO ZORK123\ZORK1.Z3 not found.
+ECHO Run ZORK1 from the directory that holds ZORK123.
+:END
+```
+
+It uses only relative paths, so the whole games root can be moved or
+copied anywhere with its layout intact. It changes back to the games
+root when the game ends (best effort: an interrupted game can leave you
+in `ZORK123`). It does not change the PATH or the environment, does not
+set GRSAVE, and passes nothing else to z16. Run from anywhere else, it
+says so and does nothing.
+
+Without the launchers, `Z16 ZORK1.Z3` in `ZORK123` plays a game, as does
+any interpreter for V3 stories (Frotz, for example).
 
 ## Building
 
@@ -45,15 +75,17 @@ python3:
 
     make            # build/dist/zork123-VERSION.zip and its .sha256
     make test       # verify and play every game (below)
-    make test-dos   # play every game with z16.exe under DOSBox-X
+    make test-dos   # play every game, and run every launcher, with
+                    # z16.exe under DOSBox-X
     make clean
 
 `make` checks the committed copies in `reference/` against
 [`stories.lock`](stories.lock) (size, SHA-256, and the Z-machine header:
 version, release, serial, length and checksum, recomputed), copies them
-under their package names into `build/stage/ZORK123/` with the
-text files from `dist/`, and writes the ZIP with `scripts/mkzip`. It
-downloads nothing.
+under their package names into `build/stage/root/ZORK123/` with the
+text files from `dist/`, writes the launchers into `build/stage/root/`
+from `dist/LAUNCH.BAT` (`scripts/launcher`), and writes the ZIP of
+`build/stage/root` with `scripts/mkzip`. It downloads nothing.
 
 The ZIP is reproducible: entries sorted, every one stamped with
 `SOURCE_DATE_EPOCH` in UTC, fixed modes, no extra fields, deflated at
@@ -61,9 +93,16 @@ level 9, as GR-DOS's `mkzip`. `SOURCE_DATE_EPOCH` defaults to the time of
 the commit that last changed `VERSION`, so a pull request's CI, its merge
 and the release tag all give the same bytes (with the same zlib; this
 needs a full clone, not a shallow one). The release notes give the
-epoch. `scripts/check-dist`
-checks the result: exactly the expected entries, each story identical to
-its reference, the license and provenance present, DOS line ends.
+epoch. `scripts/check-dist` checks the result: exactly the expected
+entries, all upper-case 8.3 names, each story identical to its
+reference, both licenses and the provenance present, DOS line ends, and
+each launcher the template for its game and within the launcher rules.
+The rules are an allowlist (`scripts/check-launcher`): every line must be
+`@ECHO OFF` (first), `REM`, `ECHO`, a label, `GOTO` to a label of the
+file, `IF [NOT] EXIST relative-path GOTO label`, `CD ZORK123`, `CD ..`, or
+`Z16` on the launcher's own story, in that order for the last three, with
+no `<`, `>`, `|` or `%` anywhere; so no absolute paths, PATH, SET,
+variables, CALL, FOR, other programs or command extensions.
 
 ## Tests
 
@@ -73,12 +112,13 @@ needs `dosbox-x`. See [tests/README.md](tests/README.md).
 | | `make test` (host) | `make test-dos` (DOS) |
 |---|---|---|
 | Stories | `reference/` against `stories.lock`, and downloaded again from each pinned upstream commit and compared (`make check-upstream`) | — |
-| Package | the ZIP checked (entries, 8.3 names, contents), then rebuilt from a copy of the tree with other modes and times and compared byte for byte | — |
+| Package | the ZIP checked (entries, 8.3 names, contents, launchers), then rebuilt from a copy of the tree with other modes and times and compared byte for byte; `tests/dist.sh`: broken packages and launchers are refused | the release ZIP itself, unpacked as `C:\GAMES` |
 | Interpreter | z16 at the commit of its v0.01 release, host build (`scripts/fetch-z16 src`), rebuilt every run from a source tree restored to that commit if it was changed | the released `z16.exe` 0.01, SHA-256 pinned (`scripts/fetch-z16 exe`), checked every run and fetched again if it differs |
 | Caches and release | `tests/cache.sh`: tampered, truncated and wrong-commit z16 caches are not used; `tests/release.sh`: `scripts/release` against a fake GitHub | — |
 | Machine | Linux | DOSBox-X, an 8086 with CGA; its own exit status (crash, timeout) is checked too |
 | Games | the package's `ZORK1.Z3`, `ZORK2.Z3`, `ZORK3.Z3`, each played to its end: exit status 0, the winning text and 350 of 350, 400 of 400, 7 of 7 | the same |
 | Determinism | each game twice, identical; transcript SHA-256s in `tests/transcripts.sha256` | the DOS transcripts are the host ones, byte for byte (after CR LF) |
+| Launchers | — | each run from `C:\GAMES`, and from the games root moved whole to `D:\X\PLAY` with no `C:\GAMES` left: its game's opening and QUIT, and back in the games root afterwards; run from `C:\`, its message and no game |
 
 CI runs `make`, `make test` and `make test-dos` on every pull request and
 push to `main`; its `test` job must pass before a pull request can merge.
@@ -114,7 +154,8 @@ comparing): see [reference/README.md](reference/README.md).
 ## License
 
 The story files are © Microsoft, MIT license (`reference/*.LICENSE`,
-`LICENSE.TXT` in the ZIP). The walkthroughs come from z16's tests, MIT.
-Everything else here is MIT, [LICENSE](LICENSE). Zork is a trademark of
+`ZORK123\LICENSE.TXT` in the ZIP). The walkthroughs come from z16's
+tests, MIT. Everything else here, the launchers included, is MIT,
+[LICENSE](LICENSE), which the ZIP carries as `ZORK123\ZORK123.LIC`. Zork is a trademark of
 its owner; the license grants no trademark rights, and this project is
 not affiliated with or endorsed by Microsoft or Activision.
