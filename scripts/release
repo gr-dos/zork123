@@ -26,7 +26,9 @@
 # fails. Any GitHub error other than "not found" fails the run.
 #
 # Environment: GITHUB_REPOSITORY (owner/name), GITHUB_SHA (for new),
-# GH (default gh), ZORK123_DIST (default build/dist).
+# GH (default gh), ZORK123_DIST (default build/dist), ZORK123_RELEASE_TRIES
+# and ZORK123_RELEASE_WAIT (how often and how many seconds apart to look
+# for a release just created; default 12 and 5).
 
 set -eu
 
@@ -196,9 +198,20 @@ publish() {
         ;;
     esac
     if [ "$state" != complete ]; then
-        info=$(release_info) || exit 1
-        eval "$info"
-        [ "$rel" = 1 ] || die "release $tag was not created"
+        # GitHub's release list can lag a release just created (v0.01's
+        # first run): wait for it rather than fail
+        tries=0
+        while :; do
+            info=$(release_info) || exit 1
+            eval "$info"
+            [ "$rel" = 0 ] || break
+            tries=$((tries + 1))
+            [ "$tries" -lt "${ZORK123_RELEASE_TRIES:-12}" ] ||
+                die "release $tag was not created (not listed after $tries tries)"
+            echo "release $tag is not listed yet; waiting"
+            sleep "${ZORK123_RELEASE_WAIT:-5}"
+        done
+        [ "$rel" = 1 ] || die "$rel releases are tagged $tag"
         for f in "$zip" "$sum"; do
             if [ "$f" = "$zip" ]; then has=$has_zip; else has=$has_sum; fi
             if [ "$has" = 1 ]; then

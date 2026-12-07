@@ -3,7 +3,8 @@
 # scripts/release against a fake GitHub (tests/gh-stub): a first
 # release, a failure part way and its retry, a tag without a release, a
 # release that lacks an asset, a complete release left alone, an asset
-# that differs from the build, and GitHub errors.
+# that differs from the build, a release list that lags a new release,
+# and GitHub errors.
 #
 # usage: tests/release.sh     (after make: needs build/dist and
 #                              build/stage, and HEAD as the commit)
@@ -113,7 +114,20 @@ echo api > "$GH_STUB/fail"
 refuses "errors: an HTTP 500 is a failure, not a missing tag" scripts/release state "$version"
 check "errors: ... and nothing was created" sh -c "! grep -q 'release create' '$GH_STUB/log'"
 
-# 8. publish refuses a state that changed since it was computed
+# 8. the release list lags a release just created (v0.01's first run)
+export ZORK123_RELEASE_WAIT=0
+fresh
+echo 3 > "$GH_STUB/lag"
+check "lag: publish waits for the new release to be listed" rel publish "$version" new "$head"
+check "lag: ... it said so" grep -q 'not listed yet' "$work/out"
+check "lag: published, tag at the commit, both assets" complete
+fresh
+echo 99 > "$GH_STUB/lag"
+refuses "lag: publish gives up on a release that never appears" \
+    env ZORK123_RELEASE_TRIES=3 scripts/release publish "$version" new "$head"
+check "lag: ... and no tag was made" no_tag
+
+# 9. publish refuses a state that changed since it was computed
 fresh
 refuses "stale: publish refuses a state that is no longer true" \
     scripts/release publish "$version" tag "$head"

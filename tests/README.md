@@ -10,7 +10,7 @@
 | `walkthroughs/zorkN.txt` | A complete game: commands, with `# seed:` and `# expect:` lines |
 | `transcripts.sha256` | SHA-256 of each game's transcript with the pinned z16 |
 | `cache.sh` | The cached z16 (`make z16-exe`, `make z16-host`) against a changed, truncated or missing `z16.exe`, a download with the wrong SHA-256, changed, added and deleted source files, a changed host program and a tree at another commit; offline |
-| `release.sh`, `gh-stub` | `scripts/release` against a fake GitHub: a first release, an upload failing part way and the retry, a tag without a release, a missing asset, a complete release left alone, an asset that differs from the build, a published release without its tag, and API errors |
+| `release.sh`, `gh-stub` | `scripts/release` against a fake GitHub: a first release, an upload failing part way and the retry, a tag without a release, a missing asset, a complete release left alone, an asset that differs from the build, a published release without its tag, a release list that lags a new release, and API errors |
 
 `make test` also runs `scripts/check-stories` on `reference/`,
 `make check-upstream`, `scripts/check-dist`, the reproducibility check
