@@ -1,8 +1,8 @@
 #!/usr/bin/env perl
 #
-# Write a reproducible ZIP of DIR, under DIR's own name (the archive of
-# build/stage/ZORK123 unpacks to ZORK123/), as GR-DOS's
-# scripts/mkzip does:
+# Write a reproducible ZIP of what DIR holds, at the ZIP's root (the
+# archive of build/stage/root unpacks to ZORK1.BAT ... and ZORK123/, a
+# games root), in the way of GR-DOS's scripts/mkzip:
 #
 #   - entries in sorted order, each directory before its contents;
 #   - every entry stamped with SOURCE_DATE_EPOCH (the Makefile sets it
@@ -16,7 +16,6 @@
 # usage: scripts/mkzip OUT.zip DIR
 
 use v5.36;
-use File::Basename qw(basename);
 use File::Find qw(find);
 use IO::Compress::Zip qw($ZipError :zip_method);
 use POSIX qw(tzset);
@@ -24,7 +23,7 @@ use POSIX qw(tzset);
 @ARGV == 2 or die "usage: $0 OUT.zip DIR\n";
 my ($out, $dir) = @ARGV;
 $dir =~ s{/+$}{};
-my $top = basename($dir);
+-d $dir or die "$dir: not a directory\n";
 
 my $time = length($ENV{SOURCE_DATE_EPOCH} // '') ? $ENV{SOURCE_DATE_EPOCH}
                                                 : `git log -1 --format=%ct 2>/dev/null`;
@@ -37,12 +36,12 @@ $time = 315532800 if $time < 315532800;     # 1980-01-01, ZIP's earliest
 $ENV{TZ} = 'UTC';
 tzset();
 
-my %path = ("$top/" => $dir);
+my %path;
 find({ no_chdir => 1, wanted => sub {
     return if $_ eq $dir;
     die "$_: not a plain file or directory\n" if -l $_ || !(-f _ || -d _);
     (my $rel = $_) =~ s{^\Q$dir\E/}{};
-    $path{-d _ ? "$top/$rel/" : "$top/$rel"} = $_;
+    $path{-d _ ? "$rel/" : $rel} = $_;
 } }, $dir);
 
 my $zip;
@@ -65,5 +64,6 @@ for my $name (sort keys %path) {
     local $/;
     $zip->print(scalar <$fh>);
 }
+die "$dir is empty\n" unless $zip;
 $zip->close or die "$out: $ZipError\n";
 rename "$out.tmp", $out or die "$out: $!\n";

@@ -6,7 +6,8 @@
 | File | What |
 |---|---|
 | `walk.sh` | Plays each walkthrough with the host build of the pinned z16 |
-| `dos.sh` | Plays each walkthrough with the released `Z16.EXE` under DOSBox-X (8086, CGA), with 8.3 names, as on GR-DOS |
+| `dos.sh` | Under DOSBox-X (8086, CGA), with the release ZIP unpacked as `C:\GAMES` and the released `Z16.EXE` in `C:\DOS`: each walkthrough played to its end, each launcher run from `C:\GAMES` and from the games root moved to `D:\X\PLAY` (no `C:\GAMES` left), and a launcher run from the wrong directory |
+| `dist.sh` | `scripts/check-dist` against broken packages: missing, extra, non-8.3 and lower-case names, a changed story, launchers with LF ends, not from the template, or breaking the launcher rules (absolute and root paths, PATH, SET, variables, CALL, command extensions, parent directories, GRSAVE, no `CD ..`, a missing label) |
 | `walkthroughs/zorkN.txt` | A complete game: commands, with `# seed:` and `# expect:` lines |
 | `transcripts.sha256` | SHA-256 of each game's transcript with the pinned z16 |
 | `cache.sh` | The cached z16 (`make z16-exe`, `make z16-host`) against a changed, truncated or missing `z16.exe`, a download with the wrong SHA-256, changed, added and deleted source files, a changed host program and a tree at another commit; offline |
@@ -14,7 +15,8 @@
 
 `make test` also runs `scripts/check-stories` on `reference/`,
 `make check-upstream`, `scripts/check-dist`, the reproducibility check
-(`make test-repro`), `make test-cache` and `make test-release`; see the
+(`make test-repro`), `make test-dist`, `make test-cache` and
+`make test-release`; see the
 README, "Tests". `dos.sh` fails if DOSBox-X itself fails or times out
 (`ZORK123_DOS_TIMEOUT`, default 1800 seconds), or if its batch file does
 not run to the end, and keeps its work directory then.
@@ -59,3 +61,20 @@ The walkthroughs are z16's `tests/walkthroughs/zork{1,2,3}.txt` at
 `# expect:` lines (z16 checks only the winning text) and a note of the
 source. They contain commands and short phrases, no game text beyond
 that. `KEEP=1` keeps a run's work directory, with every transcript.
+
+## Launchers
+
+`dos.sh` runs each launcher as `COMMAND /C ZORKN <SHORT.IN >OUT`: DOS
+does not redirect a batch file's own input, but the child shell's
+handles are the files, and z16, run from the batch file, inherits them.
+DOS keeps one current directory per drive for every program, so `CD`
+afterwards shows where the launcher left the parent shell. The session
+is `look`, `quit`, `y`, which is the same for any random seed: the
+launchers run z16 without `-s`, as a player would, so the full
+walkthroughs are played with `z16 -s SEED` on the same unpacked files
+instead.
+
+The relocated run happens in a second DOSBox-X session after `C:\GAMES`
+is removed, so a launcher that named the original place would fail
+there. The launchers' text is checked statically too, by
+`scripts/check-dist` (and `dist.sh` checks that check).

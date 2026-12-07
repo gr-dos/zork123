@@ -1,0 +1,11 @@
+@ECHO OFF
+REM zork123 @VERSION@: Zork @GAME@. Run from the directory that holds ZORK123.
+IF NOT EXIST ZORK123\ZORK@N@.Z3 GOTO MISSING
+CD ZORK123
+Z16 ZORK@N@.Z3
+CD ..
+GOTO END
+:MISSING
+ECHO ZORK123\ZORK@N@.Z3 not found.
+ECHO Run ZORK@N@ from the directory that holds ZORK123.
+:END

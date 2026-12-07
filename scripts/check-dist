@@ -1,13 +1,19 @@
 #!/bin/sh
 #
-# Check a release ZIP: its .sha256 file, that it holds exactly the
-# expected files under ZORK123/, that every name in it is an upper-case
+# Check a release ZIP, a games root: its .sha256 file, that it holds
+# exactly the launchers ZORK1.BAT, ZORK2.BAT and ZORK3.BAT at its root and
+# the expected files in ZORK123/, that every name in it is an upper-case
 # DOS 8.3 name, that the story files are the reference binaries byte for
 # byte under their package names, that LICENSE.TXT is Microsoft's MIT
-# license (the upstream LICENSE with DOS line endings), and that
-# PROVENAN.TXT names every pinned commit and SHA-256 in stories.lock.
+# license (the upstream LICENSE with DOS line endings), that PROVENAN.TXT
+# names every pinned commit and SHA-256 in stories.lock, and that each
+# launcher is dist/LAUNCH.BAT for its game and keeps to the launcher
+# rules (relative paths only, plain DOS 4 batch: no PATH or SET, no
+# variables, no CALL, no command extensions).
 #
 # usage: scripts/check-dist zork123-VERSION.zip VERSION
+# Environment: ZORK123_LAUNCH_TEMPLATE, the launcher template to compare
+# with (default dist/LAUNCH.BAT; tests/dist.sh).
 
 set -eu
 
@@ -25,13 +31,16 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/zork123-dist.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 unzip -q "$zip" -d "$work"
 
-want="$top/
+want="ZORK1.BAT
+$top/
 $top/LICENSE.TXT
 $top/PROVENAN.TXT
 $top/README.TXT
 $top/ZORK1.Z3
 $top/ZORK2.Z3
-$top/ZORK3.Z3"
+$top/ZORK3.Z3
+ZORK2.BAT
+ZORK3.BAT"
 got=$(unzip -Z1 "$zip")
 [ "$got" = "$want" ] || { not_ok "entries differ:"; echo "$got"; }
 for entry in $got; do
@@ -59,15 +68,45 @@ grep -v '^#' stories.lock | while read -r name repo commit path size sha release
   echo "ok: $package: reference/$name.z3 unchanged, notices and provenance present"
 done || fail=1
 
-# DOS text: every line of the text files ends in CR LF
-for f in LICENSE.TXT PROVENAN.TXT README.TXT; do
-  if [ -f "$work/$top/$f" ] && tr -d '\r' < "$work/$top/$f" | cmp -s - "$work/$top/$f"; then
+# DOS text: every line of the text files and launchers ends in CR LF,
+# the last one included
+for f in $top/LICENSE.TXT $top/PROVENAN.TXT $top/README.TXT ZORK1.BAT ZORK2.BAT ZORK3.BAT; do
+  [ -f "$work/$f" ] || continue
+  if tr -d '\r' < "$work/$f" | cmp -s - "$work/$f"; then
     not_ok "$f does not have DOS line endings"
   fi
-  if grep -q "$(printf '[^\r]$')" "$work/$top/$f" 2>/dev/null; then
+  if grep -q "$(printf '[^\r]$')" "$work/$f" || grep -q "$(printf '^$')" "$work/$f"; then
     not_ok "$f has a line without CR LF"
   fi
+  [ "$(tail -c 2 "$work/$f" | od -An -c | tr -d ' ')" = '\r\n' ] ||
+    not_ok "$f does not end in CR LF"
 done
+
+# The launchers: each is the template for its game, and keeps to the
+# rules whatever the template says.
+for n in 1 2 3; do
+  bat=$work/ZORK$n.BAT
+  [ -f "$bat" ] || continue
+  scripts/launcher $n "$version" < "${ZORK123_LAUNCH_TEMPLATE:-dist/LAUNCH.BAT}" | cmp -s - "$bat" ||
+    not_ok "ZORK$n.BAT is not ${ZORK123_LAUNCH_TEMPLATE:-dist/LAUNCH.BAT} for game $n"
+  tr -d '\r' < "$bat" > "$work/bat.txt"
+  for line in '@ECHO OFF' 'CD ZORK123' "Z16 ZORK$n.Z3" 'CD ..'; do
+    grep -qxF "$line" "$work/bat.txt" || not_ok "ZORK$n.BAT lacks the line '$line'"
+  done
+  # an absolute path (drive or root), a parent other than CD .., an
+  # environment change, a variable, CALL, or a command extension
+  grep -v '^REM ' "$work/bat.txt" > "$work/code.txt"
+  if grep -Eiq '[A-Z]:|(^| )\\|%|^(PATH|SET|SETLOCAL|ENDLOCAL|CALL|PUSHD|POPD)( |$)|GRSAVE|/I( |$)|EXTENSIONS|^::' "$work/code.txt" ||
+     grep -v -x 'CD \.\.' "$work/code.txt" | grep -q '\.\.'; then
+    not_ok "ZORK$n.BAT breaks the launcher rules:"
+    cat "$work/code.txt"
+  fi
+  # GOTO targets exist
+  for label in $(sed -n 's/^GOTO \([A-Z]*\)$/\1/p' "$work/code.txt"); do
+    grep -qx ":$label" "$work/code.txt" || not_ok "ZORK$n.BAT: no label :$label"
+  done
+done
+[ $fail = 0 ] && echo "ok: ZORK1.BAT, ZORK2.BAT, ZORK3.BAT keep to the launcher rules"
 
 [ $fail = 0 ] && echo "ok: $zip"
 exit $fail
