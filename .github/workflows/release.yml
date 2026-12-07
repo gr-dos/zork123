@@ -24,6 +24,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # the ZIP's time is that of the commit that last changed VERSION
 
       - name: Check version
         id: version
@@ -68,7 +70,7 @@ jobs:
             echo "game was played to its maximum score with z16 0.01 on the host and"
             echo "under DOSBox-X before release."
             echo
-            echo "SHA-256 of zork123-$VERSION.zip (made with SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)):"
+            echo "SHA-256 of zork123-$VERSION.zip (SOURCE_DATE_EPOCH=$(git log -1 --format=%ct -- VERSION), the time of the commit that last changed VERSION):"
             echo
             echo '```text'
             cat "build/dist/zork123-$VERSION.zip.sha256"

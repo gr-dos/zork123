@@ -23,6 +23,16 @@ STAGE   := build/stage/$(NAME)
 DIST    := build/dist
 ZIP     := $(DIST)/$(NAME).zip
 
+# Every ZIP entry has the time of the commit that last changed VERSION:
+# the same for a pull request's CI, its merge to main and the release
+# tag, so each of them makes the same bytes. A shallow clone cannot tell
+# which commit that is: fetch the history, or give SOURCE_DATE_EPOCH.
+ifeq ($(origin SOURCE_DATE_EPOCH),undefined)
+SHALLOW := $(shell git rev-parse --is-shallow-repository 2>/dev/null)
+SOURCE_DATE_EPOCH := $(if $(filter false,$(SHALLOW)),$(shell git log -1 --format=%ct -- VERSION))
+endif
+export SOURCE_DATE_EPOCH
+
 STORIES := $(STAGE)/ZORK1.Z3 $(STAGE)/ZORK2.Z3 $(STAGE)/ZORK3.Z3
 TEXTS   := $(STAGE)/README.TXT $(STAGE)/PROVENAN.TXT $(STAGE)/LICENSE.TXT
 REFS    := $(wildcard reference/*)
@@ -52,6 +62,7 @@ $(STAGE)/LICENSE.TXT: reference/zork1.LICENSE build/checked
 stage: $(STORIES) $(TEXTS)
 
 $(ZIP): $(STORIES) $(TEXTS) scripts/mkzip scripts/check-dist
+	@test -n "$(SOURCE_DATE_EPOCH)" || { echo 'no SOURCE_DATE_EPOCH: not a full git clone (git fetch --unshallow), so set it' >&2; exit 1; }
 	@mkdir -p $(DIST)
 	scripts/mkzip $@ $(STAGE)
 	cd $(DIST) && sha256sum $(NAME).zip > $(NAME).zip.sha256

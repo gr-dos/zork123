@@ -54,10 +54,12 @@ text files from `dist/`, and writes the ZIP with `scripts/mkzip`. It
 downloads nothing.
 
 The ZIP is reproducible: entries sorted, every one stamped with
-`SOURCE_DATE_EPOCH` (default: the time of the last commit) in UTC, fixed
-modes, no extra fields, deflated at level 9, as GR-DOS's `mkzip`. The
-same commit gives the same bytes (with the same zlib); the release
-notes give the epoch each release was made with. `scripts/check-dist`
+`SOURCE_DATE_EPOCH` in UTC, fixed modes, no extra fields, deflated at
+level 9, as GR-DOS's `mkzip`. `SOURCE_DATE_EPOCH` defaults to the time of
+the commit that last changed `VERSION`, so a pull request's CI, its merge
+and the release tag all give the same bytes (with the same zlib; this
+needs a full clone, not a shallow one). The release notes give the
+epoch. `scripts/check-dist`
 checks the result: exactly the expected entries, each story identical to
 its reference, the license and provenance present, DOS line ends.
 

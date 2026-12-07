@@ -5,8 +5,9 @@
 # scripts/mkzip does:
 #
 #   - entries in sorted order, each directory before its contents;
-#   - every entry stamped with SOURCE_DATE_EPOCH (default: the time of
-#     the last git commit) in UTC;
+#   - every entry stamped with SOURCE_DATE_EPOCH (the Makefile sets it
+#     to the time of the commit that last changed VERSION; default: the
+#     time of the last git commit) in UTC;
 #   - files mode 0644 and directories 0755, no owner, no extra fields;
 #   - files deflated (level 9), directories stored, no data descriptors.
 #
@@ -25,7 +26,8 @@ my ($out, $dir) = @ARGV;
 $dir =~ s{/+$}{};
 my $top = basename($dir);
 
-my $time = $ENV{SOURCE_DATE_EPOCH} // `git log -1 --format=%ct 2>/dev/null`;
+my $time = length($ENV{SOURCE_DATE_EPOCH} // '') ? $ENV{SOURCE_DATE_EPOCH}
+                                                : `git log -1 --format=%ct 2>/dev/null`;
 chomp $time;
 die "SOURCE_DATE_EPOCH is not set and git has no commit time\n"
     unless $time =~ /^\d+$/;
