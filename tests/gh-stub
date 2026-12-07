@@ -8,6 +8,8 @@
 #   $GH_STUB/assets/NAME    the release's assets
 #   $GH_STUB/fail           a word: "api" makes every gh api call fail
 #                           with HTTP 500; "upload:NAME" fails that upload
+#   $GH_STUB/lag            N: the release list leaves out a release for
+#                           the next N listings after it is created
 #   $GH_STUB/log            every command run
 #
 # Only what scripts/release asks is implemented; anything else fails.
@@ -73,6 +75,10 @@ if args[0] == "api":
                           "object": {"type": "commit", "sha": t}}))
     elif "/releases" in endpoint:
         r = release()
+        lag = int(read("lag", "0"))
+        if r and lag > 0 and r.get("lagging"):
+            open(path("lag"), "w").write(str(lag - 1))
+            r = None
         if r:
             r["assets"] = [{"name": n} for n in assets()]
         print(json.dumps([r] if r else []))
@@ -87,7 +93,7 @@ if args[:2] == ["release", "create"]:
         fail("tag does not exist")
     target = opt("--target") or "main"
     save({"tag_name": args[2], "draft": "--draft" in args,
-          "target_commitish": target})
+          "target_commitish": target, "lagging": True})
     if "--draft" not in args and not read("tag"):
         open(path("tag"), "w").write(target)
 elif args[:2] == ["release", "upload"]:
