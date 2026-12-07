@@ -1,0 +1,89 @@
+name: release
+
+# main only changes by merging a pull request, so a push to main is a
+# merge. scripts/release decides what VERSION's release needs:
+#
+#   complete    nothing; the release is verified
+#   new         package and test this commit, then release it
+#   tag         a tag without a release (a failed earlier run): package
+#               and test the tag's commit, release it on that tag
+#   incomplete  a draft, or a release without an asset: package and test
+#               its commit again and add only what is missing (an asset
+#               already there must be byte for byte this build's)
+#
+# A release is made as a draft and published only once both assets are
+# uploaded, so a failed run leaves a draft for the next run to finish,
+# never a tag alone. Running the workflow by hand on main retries.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # the tags, and the commit that last changed VERSION (the ZIP's time)
+
+      - name: Release state
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "releases are made from main only, not $GITHUB_REF" >&2
+            exit 1
+          fi
+          # the script of this commit, whichever commit is built below
+          cp scripts/release "$RUNNER_TEMP/release"
+          version=$(cat VERSION)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          "$RUNNER_TEMP/release" state "$version" > "$RUNNER_TEMP/state"
+          cat "$RUNNER_TEMP/state"
+          cat "$RUNNER_TEMP/state" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the commit to release
+        if: steps.release.outputs.state != 'complete'
+        env:
+          COMMIT: ${{ steps.release.outputs.commit }}
+        run: git checkout -q --detach "$COMMIT"
+
+      - name: Install DOSBox-X
+        if: steps.release.outputs.state != 'complete'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends dosbox-x
+          dpkg-query -W dosbox-x
+
+      - name: Package and test
+        if: steps.release.outputs.state != 'complete'
+        run: |
+          make
+          make test
+          make test-dos
+
+      - name: Publish
+        if: steps.release.outputs.state != 'complete'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.release.outputs.version }}
+          STATE: ${{ steps.release.outputs.state }}
+          COMMIT: ${{ steps.release.outputs.commit }}
+        run: '"$RUNNER_TEMP/release" publish "$VERSION" "$STATE" "$COMMIT"'
+
+      - name: Verify
+        if: steps.release.outputs.state == 'complete'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: '"$RUNNER_TEMP/release" verify "$VERSION"'

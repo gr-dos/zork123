@@ -1,0 +1,70 @@
+#!/bin/sh
+#
+# Fetch the pinned z16 release (github.com/gr-dos/z16) the tests play
+# the games with:
+#
+#   DIR/src     the source of the release's commit (git, checked out by
+#               commit id), for the host build: make -C DIR/src host
+#   DIR/z16.exe the released DOS program, checked against its SHA-256,
+#               for the DOS tests under DOSBox-X
+#
+# Run before every use (the Makefile does): a copy already in DIR is
+# checked again each time, and fetched again (z16.exe) or restored (the
+# source) if it is not the pinned one.
+#
+# usage: scripts/fetch-z16 src|exe [DIR]     (default DIR: build/z16)
+#
+# Z16_EXE_URL, if set, is fetched instead of the release asset (a
+# mirror); it must have the same SHA-256. Z16_GIT_URL likewise for the
+# repository.
+
+set -eu
+
+version=0.01
+commit=c0a5f04df089fa2630032ad1c7b0cbe982338104
+exe_sha256=3c19ea118f14d4b79b5ac2837db073d8640731e9a0d8fe8d8ae68776c12ea56b
+
+what=${1:?usage: scripts/fetch-z16 src|exe [DIR]}
+dir=${2:-build/z16}
+mkdir -p "$dir"
+
+case $what in
+src)
+  src="$dir/src"
+  if [ "$(git -C "$src" rev-parse HEAD 2>/dev/null)" != "$commit" ]; then
+    rm -rf "$src"
+    git init -q "$src"
+    git -C "$src" fetch -q --depth 1 \
+      "${Z16_GIT_URL:-https://github.com/gr-dos/z16.git}" "$commit"
+    git -C "$src" -c advice.detachedHead=false checkout -q FETCH_HEAD
+  fi
+  # A tree already there may have been changed since: tracked files are
+  # restored to the commit and untracked ones removed (ignored ones, such
+  # as its build/, are kept; z16's make rebuilds from the restored files,
+  # which are newer).
+  if [ -n "$(git -C "$src" status --porcelain)" ]; then
+    echo "fetch-z16: $src differs from $commit; restoring:" >&2
+    git -C "$src" status --porcelain >&2
+    git -C "$src" reset -q --hard "$commit"
+    git -C "$src" clean -q -fd
+  fi
+  # the object id is a hash of the tree: this is the pinned source
+  [ "$(git -C "$src" rev-parse HEAD)" = "$commit" ]
+  [ -z "$(git -C "$src" status --porcelain)" ]
+  [ "$(cat "$src/VERSION")" = "$version" ]
+  ;;
+exe)
+  exe="$dir/z16.exe"
+  if ! echo "$exe_sha256  $exe" | sha256sum -c --status >/dev/null 2>&1; then
+    rm -f "$exe" "$exe.tmp"
+    curl -fsSL --retry 3 -o "$exe.tmp" \
+      "${Z16_EXE_URL:-https://github.com/gr-dos/z16/releases/download/v$version/z16.exe}"
+    echo "$exe_sha256  $exe.tmp" | sha256sum -c --quiet
+    mv "$exe.tmp" "$exe"
+  fi
+  ;;
+*)
+  echo "usage: scripts/fetch-z16 src|exe [DIR]" >&2
+  exit 1
+  ;;
+esac

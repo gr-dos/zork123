@@ -1,0 +1,40 @@
+zork123 @VERSION@: the original Zork I, II and III
+===================================================
+
+ZORK1.Z3   Zork I: The Great Underground Empire  (release 119 / 880429)
+ZORK2.Z3   Zork II: The Wizard of Frobozz        (release 63 / 860811)
+ZORK3.Z3   Zork III: The Dungeon Master          (release 25 / 860811)
+
+These are Infocom's original compiled Version 3 Z-machine story files,
+unchanged, as published by Microsoft under the MIT license in the
+historicalsource/zork1, zork2 and zork3 repositories on GitHub. They
+are data, not programs: play them with a Z-machine interpreter.
+
+Playing with z16
+----------------
+
+z16 (github.com/gr-dos/z16) is a Z-machine interpreter for 16-bit DOS
+and GR-DOS, on an 8088 or better. With Z16.EXE on the PATH or in the
+same directory:
+
+    Z16 ZORK1.Z3
+
+The game is played full screen; type commands at the > prompt. SAVE and
+RESTORE ask for a file name. To end, type QUIT. Any other interpreter
+for V3 stories (Frotz, for example) plays them as well.
+
+Files
+-----
+
+README.TXT    this file
+LICENSE.TXT   the MIT license the story files are distributed under
+PROVENAN.TXT  where each file comes from: repository, commit, path,
+              release, serial, checksum and SHA-256
+
+No interpreter is included in this package.
+
+Zork is a registered trademark of its owner. The MIT license covers
+the story files; it grants no rights to the trademark. zork123 is not
+affiliated with or endorsed by Microsoft or Activision.
+
+Built from github.com/gr-dos/zork123, version @VERSION@.

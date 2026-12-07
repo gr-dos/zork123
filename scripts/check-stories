@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+#
+# Check story files and their licenses against stories.lock: size,
+# SHA-256, and the Z-machine header (version 3, release, serial, file
+# length and checksum, and the checksum recomputed over the file).
+#
+# usage: scripts/check-stories DIR [LOCK]
+#
+# DIR holds NAME.z3 and NAME.LICENSE for every game in the lock
+# (reference/, or a directory scripts/fetch-upstream filled).
+
+import hashlib
+import os
+import sys
+
+
+def main():
+    if len(sys.argv) not in (2, 3):
+        sys.exit("usage: scripts/check-stories DIR [LOCK]")
+    d = sys.argv[1]
+    lock = sys.argv[2] if len(sys.argv) == 3 else "stories.lock"
+    errors = 0
+    games = 0
+    for line in open(lock, encoding="ascii"):
+        if not line.strip() or line.startswith("#"):
+            continue
+        (name, repo, commit, path, size, sha, release, serial, checksum,
+         package, license_sha) = line.split()
+        games += 1
+        before = errors
+
+        def bad(msg):
+            nonlocal errors
+            print(f"not ok: {name}: {msg}")
+            errors += 1
+
+        story = os.path.join(d, name + ".z3")
+        data = open(story, "rb").read()
+        if len(data) != int(size):
+            bad(f"{len(data)} bytes, not {size}")
+        if hashlib.sha256(data).hexdigest() != sha:
+            bad("SHA-256 differs from stories.lock")
+        if len(data) < 64:
+            bad("too short for a Z-machine header")
+            continue
+        version = data[0]
+        hrelease = int.from_bytes(data[2:4], "big")
+        hserial = data[0x12:0x18].decode("ascii", "replace")
+        length = int.from_bytes(data[0x1A:0x1C], "big") * 2  # V3: words
+        hchecksum = int.from_bytes(data[0x1C:0x1E], "big")
+        computed = sum(data[0x40:length]) & 0xFFFF
+        if version != 3:
+            bad(f"Z-machine version {version}, not 3")
+        if hrelease != int(release):
+            bad(f"release {hrelease}, not {release}")
+        if hserial != serial:
+            bad(f"serial {hserial}, not {serial}")
+        if length != len(data):
+            bad(f"header file length {length}, file {len(data)}")
+        if hchecksum != int(checksum, 16):
+            bad(f"header checksum {hchecksum:04x}, not {checksum}")
+        if computed != hchecksum:
+            bad(f"computed checksum {computed:04x}, header {hchecksum:04x}")
+
+        lic = open(os.path.join(d, name + ".LICENSE"), "rb").read()
+        if hashlib.sha256(lic).hexdigest() != license_sha:
+            bad("LICENSE SHA-256 differs from stories.lock")
+        if b"MIT License" not in lic or b"Copyright (c) 2025 Microsoft" not in lic:
+            bad("LICENSE is not Microsoft's MIT license")
+
+        if errors == before:
+            print(f"ok: {name}: release {release} / {serial}, "
+                  f"checksum {checksum}, sha256 {sha[:16]}...")
+    if games != 3:
+        print(f"not ok: {games} games in {lock}, not 3")
+        errors += 1
+    sys.exit(1 if errors else 0)
+
+
+main()

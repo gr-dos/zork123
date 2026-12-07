@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+#
+# A stand-in for the gh commands scripts/release uses, over a fake
+# GitHub kept in $GH_STUB (tests/release.sh):
+#
+#   $GH_STUB/tag            the commit tag vVERSION names, if it exists
+#   $GH_STUB/release.json   {"tag_name", "draft", "target_commitish"}
+#   $GH_STUB/assets/NAME    the release's assets
+#   $GH_STUB/fail           a word: "api" makes every gh api call fail
+#                           with HTTP 500; "upload:NAME" fails that upload
+#   $GH_STUB/log            every command run
+#
+# Only what scripts/release asks is implemented; anything else fails.
+
+import json
+import os
+import shutil
+import sys
+
+d = os.environ["GH_STUB"]
+args = sys.argv[1:]
+with open(os.path.join(d, "log"), "a") as f:
+    f.write(" ".join(args) + "\n")
+
+
+def path(*p):
+    return os.path.join(d, *p)
+
+
+def read(p, default=None):
+    try:
+        return open(path(p)).read().strip()
+    except FileNotFoundError:
+        return default
+
+
+def fail(msg, code=1):
+    sys.stderr.write(msg + "\n")
+    sys.exit(code)
+
+
+fault = read("fail", "")
+
+
+def release():
+    r = read("release.json")
+    return json.loads(r) if r else None
+
+
+def save(r):
+    open(path("release.json"), "w").write(json.dumps(r))
+
+
+def assets():
+    a = path("assets")
+    return sorted(os.listdir(a)) if os.path.isdir(a) else []
+
+
+def opt(name):
+    return args[args.index(name) + 1] if name in args else None
+
+
+if args[0] == "api":
+    if fault == "api":
+        fail("gh: Server Error (HTTP 500)")
+    endpoint = [a for a in args[1:] if not a.startswith("-")][0]
+    if "/git/ref/tags/" in endpoint:
+        t = read("tag")
+        if not t:
+            fail("gh: Not Found (HTTP 404)")
+        name = endpoint.split("/git/ref/")[1]
+        print(json.dumps({"ref": "refs/" + name,
+                          "object": {"type": "commit", "sha": t}}))
+    elif "/releases" in endpoint:
+        r = release()
+        if r:
+            r["assets"] = [{"name": n} for n in assets()]
+        print(json.dumps([r] if r else []))
+    else:
+        fail("gh-stub: no such endpoint " + endpoint)
+    sys.exit(0)
+
+if args[:2] == ["release", "create"]:
+    if release():
+        fail("release already exists")
+    if "--verify-tag" in args and not read("tag"):
+        fail("tag does not exist")
+    target = opt("--target") or "main"
+    save({"tag_name": args[2], "draft": "--draft" in args,
+          "target_commitish": target})
+    if "--draft" not in args and not read("tag"):
+        open(path("tag"), "w").write(target)
+elif args[:2] == ["release", "upload"]:
+    if not release():
+        fail("release not found")
+    os.makedirs(path("assets"), exist_ok=True)
+    for f in [a for a in args[3:] if not a.startswith("-") and os.path.isfile(a)]:
+        name = os.path.basename(f)
+        if fault == "upload:" + name:
+            fail("upload of %s failed (HTTP 502)" % name)
+        if name in assets() and "--clobber" not in args:
+            fail("asset %s already exists" % name)
+        shutil.copy(f, path("assets", name))
+elif args[:2] == ["release", "download"]:
+    if not release():
+        fail("release not found")
+    out = opt("--dir")
+    pats = [args[i + 1] for i, a in enumerate(args) if a == "--pattern"]
+    for p in pats:
+        if p not in assets():
+            fail("no asset matches " + p)
+        shutil.copy(path("assets", p), os.path.join(out, p))
+elif args[:2] == ["release", "edit"]:
+    r = release()
+    if not r:
+        fail("release not found")
+    if "--draft=false" in args:
+        r["draft"] = False
+        if not read("tag"):
+            open(path("tag"), "w").write(r["target_commitish"])
+        save(r)
+else:
+    fail("gh-stub: not implemented: " + " ".join(args))
