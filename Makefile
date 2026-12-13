@@ -13,14 +13,21 @@
 #   make test-dos        the same games with the released z16.exe under
 #                        DOSBox-X (an 8086), directly and through the
 #                        ZIP's launchers, in place and relocated
-#   make check-upstream  download the stories again from their pinned
-#                        upstream commits and compare with reference/
+#   make check-upstream  download the stories and the ZIL sources again
+#                        from their pinned upstream commits and compare
+#                        with reference/
+#   make m2              translate the ZIL sources (reference/zil) to
+#                        Inform 6 and compile the three ports with the
+#                        pinned Inform 6, into build/m2 (m2/DESIGN.md)
+#   make test-m2         play each port and its original side by side and
+#                        compare the transcripts
 #   make clean           remove what make wrote (fetched z16 is kept)
 #   make distclean       remove build/ entirely
 #
 # Nothing is compiled to make the package: the story files are copied
 # from reference/ unchanged. The tests need a C compiler (z16's host
-# build), git, curl and python3; test-dos needs dosbox-x.
+# build), git, curl and python3; test-dos needs dosbox-x. make m2 needs
+# a C compiler (Inform 6), git, python3 and patch.
 
 VERSION := $(shell cat VERSION)
 NAME    := zork123-$(VERSION)
@@ -109,6 +116,8 @@ test-repro: $(ZIP)
 check-upstream:
 	scripts/fetch-upstream --compare build/upstream
 	scripts/check-stories build/upstream
+	scripts/fetch-zil --compare build/upstream/zil
+	scripts/check-sources build/upstream/zil
 
 # The pinned z16, checked on every run however recent the files are: a
 # cached z16.exe is fetched again unless it has the pinned SHA-256, the
@@ -140,12 +149,74 @@ test: build/checked check-upstream $(ZIP) test-repro test-dist test-cache test-r
 test-dos: $(ZIP) z16-exe
 	sh tests/dos.sh $(Z16EXE) $(ZIP)
 
+# ---- M2: the games translated from Infocom's ZIL source to Inform 6
+# (m2/DESIGN.md). Each port is compiled with the pinned Inform 6 alone:
+#   reference/zil/GAME  the pinned source (sources.lock), copied to
+#                       build/m2/src/GAME and patched (m2/patches)
+#   build/m2/GAME.order its objects and flags numbered as the original
+#                       story numbers them (scripts/zil-order)
+#   build/m2/GAME.inf   the translation (scripts/zil2inf)
+#   build/m2/GAME.z3    the story
+# A port names its own release (M2_RELEASE) and, as serial number, the
+# date of SOURCE_DATE_EPOCH, so the same tree makes the same bytes.
+M2         := build/m2
+INFORM6DIR := build/inform6
+INFORM6    := $(INFORM6DIR)/inform6
+M2_RELEASE := 1
+M2_SERIAL   = $(shell date -u -d @$(SOURCE_DATE_EPOCH) +%y%m%d)
+M2_GAMES   := zork1 zork2 zork3
+M2_STORIES := $(M2_GAMES:%=$(M2)/%.z3)
+M2_SOURCES := $(wildcard reference/zil/*/*)
+
+# the compiler is checked (and built) on every run; the stories are made
+# again only if the program changed
+$(INFORM6): FORCE
+	scripts/fetch-inform6 $(INFORM6DIR)
+
+$(M2)/checked: $(M2_SOURCES) sources.lock scripts/check-sources
+	scripts/check-sources reference/zil
+	@mkdir -p $(M2) && touch $@
+
+$(M2)/src/%/.patched: $(M2)/checked $(wildcard m2/patches/*.patch)
+	rm -rf $(M2)/src/$*
+	@mkdir -p $(M2)/src
+	cp -R reference/zil/$* $(M2)/src/$*
+	if [ -f m2/patches/$*.patch ]; then patch -s -p1 -d $(M2)/src/$* < m2/patches/$*.patch; fi
+	touch $@
+
+$(M2)/%.order: $(M2)/src/%/.patched reference/%.z3 build/checked scripts/zil-order scripts/zil2inf
+	python3 -I scripts/zil-order $(M2)/src/$*/$*.zil reference/$*.z3 > $@
+
+$(M2)/%.inf: $(M2)/%.order scripts/zil2inf VERSION
+	@test -n "$(SOURCE_DATE_EPOCH)" || { echo 'no SOURCE_DATE_EPOCH: not a full git clone (git fetch --unshallow), so set it' >&2; exit 1; }
+	python3 -I scripts/zil2inf --release $(M2_RELEASE) --serial $(M2_SERIAL) \
+	    --order $< --abbreviations $(M2)/src/$*/$*freq.xzap $(M2)/src/$*/$*.zil $@
+
+# Inform's warnings are the translation's unused locals and the like
+$(M2)/%.z3: $(M2)/%.inf $(INFORM6)
+	$(INFORM6) -w -e $< $@.tmp > $@.log || { cat $@.log >&2; exit 1; }
+	mv $@.tmp $@
+
+m2: $(M2_STORIES)
+
+# kept between runs (make would remove them as intermediate files)
+.PRECIOUS: $(M2)/src/%/.patched $(M2)/%.order $(M2)/%.inf
+
+# each port against its original, with z16 (to the maximum score) and,
+# if it is installed, dfrotz
+test-m2: $(M2_STORIES) z16-host
+	sh tests/m2.sh z16 $(Z16HOST) $(M2)
+	if command -v dfrotz > /dev/null; then sh tests/m2.sh dfrotz dfrotz $(M2); \
+	else echo "skip: no dfrotz, so no differential walkthroughs with it"; fi
+
+FORCE:
+
 clean:
-	rm -rf build/stage build/dist build/repro build/upstream build/checked
+	rm -rf build/stage build/dist build/repro build/upstream build/checked $(M2)
 
 distclean:
 	rm -rf build
 
 .PHONY: all stage dist test test-repro test-dist test-cache test-release test-dos check-upstream \
-        z16-host z16-exe clean distclean
+        z16-host z16-exe m2 test-m2 FORCE clean distclean
 .DELETE_ON_ERROR:

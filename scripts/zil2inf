@@ -1,0 +1,3054 @@
+#!/usr/bin/env python3
+#
+# zil2inf: translate one of Infocom's Zork games from its original ZIL
+# source into Inform 6 source for a Version 3 story, compiled without the
+# Inform library: the game keeps Infocom's own parser, vocabulary, syntax
+# tables, world model and clock, translated routine by routine.
+#
+# usage: scripts/zil2inf [--release N] [--serial YYMMDD] [--order FILE]
+#                        [--abbreviations FREQ.xzap] MAIN.zil OUT.inf
+#
+# --order FILE numbers the objects and flags as the original story did
+# (scripts/zil-order writes it); --abbreviations takes Infocom's own
+# abbreviations from the game's FREQ file.
+#
+# MAIN.zil is the game's top-level file (zork1.zil, ...); the files it
+# INSERT-FILEs are read from the same directory. The rules this follows,
+# and every place where the Inform 6 differs from what ZILCH made, are
+# in m2/DESIGN.md.
+#
+# Copyright (c) 2026 Graham Ollis. MIT license (LICENSE). The generated
+# Inform 6 is a translation of Infocom's ZIL source, under Microsoft's MIT
+# license for that source; it carries the original notices.
+
+import os
+import re
+import sys
+
+# --------------------------------------------------------------------------
+# Reader: MDL/ZIL syntax
+
+
+class Atom(str):
+    pass
+
+
+class Form(list):
+    pass
+
+
+class List(list):
+    pass
+
+
+class Vector(list):
+    pass
+
+
+class Str:
+    def __init__(self, s):
+        self.s = s
+
+    def __repr__(self):
+        return 'Str(%r)' % self.s
+
+
+class GVal:
+    def __init__(self, x):
+        self.x = x
+
+    def __repr__(self):
+        return ',' + repr(self.x)
+
+
+class LVal:
+    def __init__(self, x):
+        self.x = x
+
+    def __repr__(self):
+        return '.' + repr(self.x)
+
+
+class Quote:
+    def __init__(self, x):
+        self.x = x
+
+
+class Seg:
+    def __init__(self, x):
+        self.x = x
+
+
+class Char:
+    def __init__(self, c):
+        self.c = c
+
+
+class Hash:
+    def __init__(self, typ, x):
+        self.typ, self.x = typ, x
+
+
+class Eval:
+    def __init__(self, x, discard=False):
+        self.x, self.discard = x, discard
+
+
+class ZilError(Exception):
+    pass
+
+
+WS = ' \t\r\n\f\v'
+ATOM_END = WS + '<>()[]{}";,'
+
+
+class Reader:
+    def __init__(self, text, fname):
+        self.t, self.i, self.fname = text, 0, fname
+
+    def where(self):
+        return '%s:%d' % (self.fname, self.t.count('\n', 0, self.i) + 1)
+
+    def err(self, msg):
+        raise ZilError('%s: %s' % (self.where(), msg))
+
+    def skip_ws(self):
+        t = self.t
+        while self.i < len(t):
+            if t[self.i] in WS:
+                self.i += 1
+            elif t.startswith('^L', self.i) and (self.i + 2 >= len(t) or t[self.i + 2] in WS):
+                self.i += 2             # a form feed written as ^L
+            else:
+                break
+
+    def read_all(self):
+        out = []
+        while True:
+            x = self.read()
+            if x is EOF:
+                return out
+            if x is not COMMENT:
+                out.append(x)
+
+    def read(self):
+        """The next object; COMMENT for a ;comment, EOF at the end."""
+        self.skip_ws()
+        t = self.t
+        if self.i >= len(t):
+            return EOF
+        c = t[self.i]
+        if c == ';':
+            self.i += 1
+            self.read_obj()
+            return COMMENT
+        if c in '>)]}':
+            return CLOSE
+        return self.read_obj()
+
+    def read_obj(self):
+        while True:
+            x = self.read_one()
+            if x is not COMMENT:
+                return x
+
+    def read_seq(self, close):
+        out = []
+        while True:
+            self.skip_ws()
+            if self.i >= len(self.t):
+                self.err('end of file inside a structure')
+            if self.t[self.i] == close:
+                self.i += 1
+                return out
+            x = self.read()
+            if x is CLOSE:
+                self.err('unexpected %r' % self.t[self.i])
+            if x is not COMMENT:
+                out.append(x)
+
+    def read_one(self):
+        self.skip_ws()
+        t = self.t
+        if self.i >= len(t):
+            self.err('end of file')
+        c = t[self.i]
+        if c == ';':
+            self.i += 1
+            self.read_obj()
+            return COMMENT
+        if c == '<':
+            self.i += 1
+            return Form(self.read_seq('>'))
+        if c == '(':
+            self.i += 1
+            return List(self.read_seq(')'))
+        if c == '[':
+            self.i += 1
+            return Vector(self.read_seq(']'))
+        if c == '"':
+            return self.read_string()
+        if c == ',':
+            self.i += 1
+            return GVal(self.read_obj())
+        if c == '.' and self.i + 1 < len(t) and t[self.i + 1] not in ATOM_END:
+            self.i += 1
+            return LVal(self.read_obj())
+        if c == "'":
+            self.i += 1
+            return Quote(self.read_obj())
+        if c == '%':
+            self.i += 1
+            if t.startswith('%', self.i):
+                self.i += 1
+                return Eval(self.read_obj(), discard=True)
+            return Eval(self.read_obj())
+        if c == '!':
+            if t.startswith('!\\', self.i):
+                self.i += 3
+                return Char(t[self.i - 1])
+            self.i += 1
+            return Seg(self.read_obj())
+        if c == '#':
+            self.i += 1
+            typ = self.read_atom()
+            return Hash(typ, self.read_obj())
+        return self.read_atom_or_number()
+
+    def read_string(self):
+        t, i = self.t, self.i + 1
+        out = []
+        while True:
+            if i >= len(t):
+                self.err('end of file in a string')
+            c = t[i]
+            if c == '\\':
+                out.append(t[i + 1])
+                i += 2
+            elif c == '"':
+                break
+            else:
+                out.append(c)
+                i += 1
+        self.i = i + 1
+        return Str(''.join(out))
+
+    def read_atom(self):
+        t, i = self.t, self.i
+        out = []
+        while i < len(t) and t[i] not in ATOM_END:
+            if t[i] == '\\':
+                out.append(t[i + 1])
+                i += 2
+            else:
+                out.append(t[i])
+                i += 1
+        if i == self.i:
+            self.err('expected an atom')
+        self.i = i
+        s = ''.join(out)
+        # an oblist trailer, as in RETURN!- : the atom is the same
+        if '!-' in s and not s.startswith('!-'):
+            s = s[:s.index('!-')]
+        return Atom(s)
+
+    def read_atom_or_number(self):
+        start = self.i
+        a = self.read_atom()
+        raw = self.t[start:self.i]
+        if re.fullmatch(r'-?[0-9]+', raw):
+            return int(raw)
+        if re.fullmatch(r'\*[0-7]+\*', raw):
+            return int(raw[1:-1], 8)
+        return a
+
+
+EOF, COMMENT, CLOSE = object(), object(), object()
+
+
+def head(x):
+    """The operator of a form, as a string, or None."""
+    if isinstance(x, Form) and x and isinstance(x[0], Atom):
+        return str(x[0])
+    return None
+
+
+def is_false(x):
+    return isinstance(x, Form) and len(x) == 0
+
+
+def show(x):
+    """ZIL text for an object, for messages and comments."""
+    if isinstance(x, Form):
+        return '<' + ' '.join(show(y) for y in x) + '>'
+    if isinstance(x, List):
+        return '(' + ' '.join(show(y) for y in x) + ')'
+    if isinstance(x, Vector):
+        return '[' + ' '.join(show(y) for y in x) + ']'
+    if isinstance(x, Str):
+        return '"' + x.s.replace('\\', '\\\\').replace('"', '\\"') + '"'
+    if isinstance(x, GVal):
+        return ',' + show(x.x)
+    if isinstance(x, LVal):
+        return '.' + show(x.x)
+    if isinstance(x, Quote):
+        return "'" + show(x.x)
+    if isinstance(x, Seg):
+        return '!' + show(x.x)
+    if isinstance(x, Hash):
+        return '#' + x.typ + ' ' + show(x.x)
+    if isinstance(x, Char):
+        return '!\\' + x.c
+    return str(x)
+
+
+def zil_text(s):
+    """The text a ZIL string prints: | is a new line (and a line break
+    after it is dropped); any other line break is a space."""
+    s = s.replace('\r\n', '\n')
+    s = re.sub(r'\|\n', '\n', s)
+    s = s.replace('|', '\n')
+    # a line break that came from | is now '\n' too: mark the source ones
+    return s
+
+
+def zil_text_exact(raw):
+    out = []
+    i = 0
+    raw = raw.replace('\r\n', '\n')
+    while i < len(raw):
+        c = raw[i]
+        if c == '|':
+            out.append('\n')
+            if i + 1 < len(raw) and raw[i + 1] == '\n':
+                i += 1
+        elif c == '\n':
+            out.append(' ')
+        else:
+            out.append(c)
+        i += 1
+    return ''.join(out)
+
+
+# --------------------------------------------------------------------------
+# Inform 6 names and literals
+
+INFORM_RESERVED = set('''
+    if else while do until for objectloop switch default break continue
+    return rtrue rfalse print print_ret new_line jump give move remove to
+    has hasnt in notin ofclass provides or quit restore save read spaces
+    string font style box inversion true false nothing self sender
+    sw__var sp name child children parent sibling random indirect
+    metaclass class object routine with private has else until
+    glulx_mode version_number temp_global temp__global2 temp__global3
+    temp__global4 sys_statusline_flag sys__glob0 sys__glob1 sys__glob2
+    selfobj create recreate destroy copy number
+    abbreviate array attribute constant dictionary end endif extend
+    fake_action global ifdef ifndef ifnot ifv3 ifv5 iftrue iffalse import
+    include link lowstring message nearby origsource property release
+    replace serial switches statusline stub system_file trace undef verb
+    zcharacter
+    '''.split())
+
+
+def ident(name):
+    """The Inform identifier for a ZIL atom: - becomes _, ? becomes Q."""
+    s = str(name)
+    s = s.replace('-', '_').replace('?', 'Q').replace('!', 'X').replace(
+        '$', 'D').replace('#', 'H').replace('*', 'S').replace('=', 'E').replace(
+        '+', 'P').replace('/', 'L').replace('\\', '').replace('.', 'O').replace(
+        ',', 'C').replace('"', 'U').replace("'", 'A').replace('&', 'N')
+    bad = [c for c in s if not (c.isalnum() or c == '_')]
+    if bad:
+        raise ZilError('atom %s: cannot name it in Inform (%s)' % (name, ''.join(bad)))
+    if not s or s[0].isdigit():
+        s = 'N' + s
+    if s.lower() in INFORM_RESERVED:
+        s = s + '_'
+    return s
+
+
+def inform_string(text):
+    out = ['"']
+    for c in text:
+        if c == '"':
+            out.append('~')
+        elif c == '\n':
+            out.append('^')
+        elif c == '~':
+            out.append('@@126')
+        elif c == '^':
+            out.append('@@94')
+        elif c == '@':
+            out.append('@@64')
+        elif c == '\\':
+            out.append('@@92')
+        elif c == '\t':
+            out.append('@@9')           # ZILCH kept the tab, as ZSCII 9
+        elif ord(c) < 32 or ord(c) > 126:
+            raise ZilError('character %r in a string' % c)
+        else:
+            out.append(c)
+    out.append('"')
+    return ''.join(out)
+
+
+DICT_WORDS = set()
+ZA2 = "\n0123456789.,!?_#'\"/\\-:()"
+
+
+def zkey(text):
+    """A word as a V3 dictionary entry keeps it: the characters that fit
+    in 6 Z-characters (a-z take 1, the A2 punctuation 2, others 4)."""
+    out = []
+    n = 0
+    for c in text.lower():
+        k = 1 if 'a' <= c <= 'z' or c == ' ' else 2 if c in ZA2 else 4
+        if n + k > 6:
+            break
+        n += k
+        out.append(c)
+    return ''.join(out)
+
+
+
+def dict_word(text):
+    """An Inform dictionary word literal for ZIL vocabulary text."""
+    t = text.lower()
+    DICT_WORDS.add(zkey(t))
+    out = []
+    for c in t:
+        if c == "'":
+            out.append('^')
+        elif c == '"':
+            out.append('~')
+        elif c == '@':
+            out.append('@@64')
+        elif c == '^':
+            out.append('@@94')
+        elif c == '~':
+            out.append('@@126')
+        elif c == '\\':
+            out.append('@@92')
+        else:
+            out.append(c)
+    s = ''.join(out)
+    if len(t) == 1:
+        s = s + '//'
+    return "'" + s + "'"
+
+
+# --------------------------------------------------------------------------
+# The game: definitions collected from the ZIL source
+
+PS = {'OBJECT': 128, 'VERB': 64, 'ADJECTIVE': 32, 'DIRECTION': 16,
+      'PREPOSITION': 8, 'BUZZ-WORD': 4}
+P1 = {'OBJECT': 0, 'VERB': 1, 'ADJECTIVE': 2, 'DIRECTION': 3,
+      'PREPOSITION': 0, 'BUZZ-WORD': 0}
+LOCBITS = {'HELD': 128, 'CARRIED': 64, 'IN-ROOM': 32, 'ON-GROUND': 16,
+           'TAKE': 8, 'MANY': 4, 'HAVE': 2}
+EXIT_SIZE = {'UEXIT': 1, 'NEXIT': 2, 'FEXIT': 3, 'CEXIT': 4, 'DEXIT': 5}
+
+# Properties that may be Inform individual properties when the 28 common
+# properties a V3 Inform story has are not enough, in this order. None of
+# them is a direction (a direction's property number is a dictionary
+# byte) or held in bytes.
+INDIVIDUAL_CANDIDATES = ['ADVFCN', 'TVALUE', 'STRENGTH', 'VTYPE']
+COMMON_PROPERTIES_V3 = 28
+
+
+class Word:
+    def __init__(self, text):
+        self.text = text
+        self.pos = []           # [(part of speech, value)], in order given
+        self.synonym_of = None
+
+    def add(self, pos, value):
+        for p, v in self.pos:
+            if p == pos:
+                return
+        self.pos.append((pos, value))
+
+
+class Obj:
+    def __init__(self, name, kind, props, where):
+        self.name, self.kind, self.props, self.where = name, kind, props, where
+        self.parent = None
+        self.desc = ''
+        self.flags = []
+        self.plist = []         # [(property, [values])] in source order
+
+
+class Routine:
+    def __init__(self, name, args, body, where):
+        self.name, self.args, self.body, self.where = name, args, body, where
+
+
+class Game:
+    def __init__(self, main):
+        self.dir = os.path.dirname(os.path.abspath(main))
+        self.main = main
+        self.setg = {}              # compile-time globals (SETG at top)
+        self.assigned = {'ZILCH', 'PREDGEN'}
+        self.files = []
+        self.objects = []           # Obj, in definition order
+        self.objnames = {}
+        self.routines = []
+        self.routinenames = {}
+        self.templates = {}             # DEFMAC name -> (params, body, where)
+        self.globals = []           # (name, value, where)
+        self.globalnames = {}
+        self.constants = []         # (name, value, where)
+        self.constnames = {}
+        self.flags = []             # flag names, in order of first use
+        self.props = []             # property names, in order of first use
+        self.propdef = {}           # property -> default value
+        self.directions = []
+        self.words = {}             # text -> Word, in order of first use
+        self.syntaxes = []          # (verb, entry, where) in source order
+        self.verb_syn = []          # (main word, [synonyms])
+        self.synonyms = []          # <SYNONYM ...>, in source order
+        self.actions = []           # action names in order of first use
+        self.action_rtn = {}        # action -> routine atom
+        self.preaction = {}         # action -> routine atom or None
+        self.verbs = []             # verb texts in order of first use
+        self.adjectives = []        # adjective texts, order of first use
+        self.preps = []             # preposition texts, order of first use
+        self.buzz = []              # buzz words
+        self.frequent = []
+
+    # ---- reading
+
+    def load(self):
+        self.insert(os.path.basename(self.main))
+
+    def find_file(self, name):
+        for f in os.listdir(self.dir):
+            if f.lower() == name.lower() + '.zil' or f.lower() == name.lower():
+                return os.path.join(self.dir, f)
+        raise ZilError('no file %s.zil in %s' % (name, self.dir))
+
+    def insert(self, name):
+        path = self.find_file(name)
+        self.files.append(os.path.basename(path))
+        with open(path, encoding='latin-1') as f:
+            text = f.read()
+        r = Reader(text, os.path.basename(path))
+        while True:
+            x = r.read()
+            if x is EOF:
+                break
+            if x is COMMENT:
+                continue
+            if x is CLOSE:
+                r.err('unexpected close bracket')
+            self.top(x, r.where())
+
+    # ---- compile-time evaluation (the MDL the game files use)
+
+    def ev(self, x, where):
+        if isinstance(x, (int, Str)):
+            return x
+        if isinstance(x, Quote):
+            return x.x
+        if isinstance(x, GVal):
+            n = str(x.x)
+            if n not in self.setg:
+                raise ZilError('%s: no compile-time value for ,%s' % (where, n))
+            return self.setg[n]
+        if isinstance(x, Atom):
+            if x in ('T', 'ELSE'):
+                return 1
+            return x
+        if is_false(x):
+            return False
+        h = head(x)
+        if h == 'COND':
+            for cl in x[1:]:
+                if not isinstance(cl, List) or not cl:
+                    raise ZilError('%s: bad COND clause' % where)
+                v = self.ev(cl[0], where)
+                if v is not False:
+                    for y in cl[1:]:
+                        v = self.ev(y, where)
+                    return v
+            return False
+        if h in ('==?', '=?'):
+            return self.ev(x[1], where) == self.ev(x[2], where)
+        if h in ('N==?', 'N=?'):
+            return self.ev(x[1], where) != self.ev(x[2], where)
+        if h == 'GASSIGNED?':
+            return x[1] in self.assigned or str(x[1]) in self.setg
+        if h == 'OR':
+            for y in x[1:]:
+                v = self.ev(y, where)
+                if v is not False:
+                    return v
+            return False
+        if h == 'AND':
+            v = 1
+            for y in x[1:]:
+                v = self.ev(y, where)
+                if v is False:
+                    return False
+            return v
+        if h == 'NOT':
+            return self.ev(x[1], where) is False
+        raise ZilError('%s: cannot evaluate %s at compile time' % (where, show(x)[:60]))
+
+    def expand_evals(self, x, where):
+        """Replace %<...> in x by its value (read-time evaluation)."""
+        if isinstance(x, Eval):
+            v = self.ev(x.x, where)
+            if x.discard:
+                return None
+            return self.expand_evals(v, where) if v is not False else Form([])
+        if isinstance(x, (Form, List, Vector)):
+            out = type(x)()
+            for y in x:
+                v = self.expand_evals(y, where)
+                if v is not None:
+                    out.append(v)
+            return out
+        if isinstance(x, Quote):
+            return Quote(self.expand_evals(x.x, where))
+        if isinstance(x, GVal):
+            return GVal(self.expand_evals(x.x, where))
+        if isinstance(x, LVal):
+            return LVal(self.expand_evals(x.x, where))
+        if isinstance(x, Seg):
+            return Seg(self.expand_evals(x.x, where))
+        return x
+
+    # ---- top-level directives
+
+    def top(self, x, where):
+        if isinstance(x, Str):
+            return                      # a file's title, or a comment
+        if isinstance(x, Eval):
+            v = self.ev(x.x, where)
+            if v is not False and not x.discard:
+                self.top(self.expand_evals(v, where), where)
+            return
+        if isinstance(x, (int, Atom)) or is_false(x):
+            return
+        h = head(x)
+        if h is None:
+            raise ZilError('%s: unexpected %s at top level' % (where, show(x)[:60]))
+        x = self.expand_evals(x, where)
+        f = getattr(self, 'd_' + h.replace('-', '_').replace('?', 'Q'), None)
+        if f is None:
+            raise ZilError('%s: unknown directive %s' % (where, h))
+        f(x, where)
+
+    def d_VERSION(self, x, where):
+        if str(x[1]) != 'ZIP':
+            raise ZilError('%s: only VERSION ZIP (V3) is supported' % where)
+
+    def d_SETG(self, x, where):
+        n = str(x[1])
+        try:
+            self.setg[n] = self.ev(x[2], where)
+        except ZilError:
+            self.setg[n] = x[2]
+
+    def d_SET(self, x, where):
+        pass
+
+    def d_PRINC(self, x, where):
+        pass
+
+    def d_FREQUENT_WORDSQ(self, x, where):
+        pass
+
+    def d_SNAME(self, x, where):
+        pass
+
+    def d_ID(self, x, where):
+        pass
+
+    def d_GDECL(self, x, where):
+        pass
+
+    def d_DEFMAC(self, x, where):
+        if str(x[1]) in MACROS:
+            return
+        # a template macro: every parameter quoted, and a body that only
+        # quotes or builds forms (<FORM ...>) from the parameters
+        params = []
+        for a in x[2]:
+            if not isinstance(a, Quote) or not isinstance(a.x, Atom):
+                raise ZilError('%s: macro %s is not implemented' % (where, x[1]))
+            params.append(str(a.x))
+        if len(x) != 4 or not template_ok(x[3], params):
+            raise ZilError('%s: macro %s is not implemented' % (where, x[1]))
+        self.templates[str(x[1])] = (params, x[3], where)
+
+    def d_DEFINE(self, x, where):
+        if str(x[1]) not in ('MULTIFROB', 'MULTIBITS'):
+            raise ZilError('%s: MDL function %s is not implemented' % (where, x[1]))
+
+    def d_OR(self, x, where):
+        self.ev(x, where)
+
+    def d_AND(self, x, where):
+        self.ev(x, where)
+
+    def d_COND(self, x, where):
+        for cl in x[1:]:
+            if self.ev(cl[0], where) is not False:
+                for y in cl[1:]:
+                    self.top(y, where)
+                return
+
+    def d_PROG(self, x, where):
+        for y in x[2:]:
+            self.top(y, where)
+
+    def d_INSERT_FILE(self, x, where):
+        self.insert(x[1].s)
+
+    def d_PROPDEF(self, x, where):
+        self.prop(str(x[1]))
+        self.propdef[str(x[1])] = x[2]
+
+    def d_DIRECTIONS(self, x, where):
+        for d in x[1:]:
+            self.directions.append(str(d))
+            self.prop(str(d))
+            self.word(self.wtext(d)).add('DIRECTION', ('P', str(d)))
+
+    def d_GLOBAL(self, x, where):
+        n = str(x[1])
+        v = x[2] if len(x) > 2 else Form([])
+        if n in self.globalnames:
+            # REDEFINE is set: the later definition is the one used
+            self.globals[self.globalnames[n]] = (n, v, where)
+            return
+        self.globalnames[n] = len(self.globals)
+        self.globals.append((n, v, where))
+
+    def d_CONSTANT(self, x, where):
+        n = str(x[1])
+        if n in self.constnames:
+            self.constants[self.constnames[n]] = (n, x[2], where)
+            return
+        self.constnames[n] = len(self.constants)
+        self.constants.append((n, x[2], where))
+
+    def d_OBJECT(self, x, where):
+        self.object(x, 'OBJECT', where)
+
+    def d_ROOM(self, x, where):
+        self.object(x, 'ROOM', where)
+
+    def d_ROUTINE(self, x, where):
+        n = str(x[1])
+        args = x[2]
+        body = list(x[3:])
+        if n in self.routinenames:
+            self.routines[self.routinenames[n]] = Routine(n, args, body, where)
+            return
+        self.routinenames[n] = len(self.routines)
+        self.routines.append(Routine(n, args, body, where))
+
+    def d_BUZZ(self, x, where):
+        for w in x[1:]:
+            t = self.wtext(w)
+            if t not in self.buzz:
+                self.buzz.append(t)
+            self.word(t).add('BUZZ-WORD', ('B', t))
+
+    def d_SYNONYM(self, x, where):
+        self.synonyms.append(([self.wtext(w) for w in x[1:]], where))
+        for w in x[1:]:
+            self.word(self.wtext(w))
+
+    d_VERB_SYNONYM = d_SYNONYM
+    d_PREP_SYNONYM = d_SYNONYM
+    d_ADJ_SYNONYM = d_SYNONYM
+    d_DIR_SYNONYM = d_SYNONYM
+
+    def d_SYNTAX(self, x, where):
+        items = list(x[1:])
+        try:
+            eq = [i for i, y in enumerate(items) if isinstance(y, Atom) and y == '='][0]
+        except IndexError:
+            raise ZilError('%s: SYNTAX without =' % where)
+        pat, rhs = items[:eq], items[eq + 1:]
+        verb = self.wtext(pat[0])
+        nobj = 0
+        preps = [None, None]
+        find = [None, None]
+        locs = [0, 0]
+        for y in pat[1:]:
+            if isinstance(y, Atom) and y == 'OBJECT':
+                if nobj == 2:
+                    raise ZilError('%s: three objects' % where)
+                nobj += 1
+            elif isinstance(y, List):
+                if nobj == 0:
+                    raise ZilError('%s: %s before OBJECT' % (where, show(y)))
+                if y and y[0] == 'FIND':
+                    self.flag(str(y[1]))
+                    find[nobj - 1] = str(y[1])
+                else:
+                    for b in y:
+                        if str(b) not in LOCBITS:
+                            raise ZilError('%s: unknown %s' % (where, b))
+                        locs[nobj - 1] |= LOCBITS[str(b)]
+            elif isinstance(y, Atom):
+                if preps[nobj] is not None:
+                    raise ZilError('%s: two prepositions together' % where)
+                t = self.wtext(y)
+                preps[nobj] = t
+                if t not in self.preps:
+                    self.preps.append(t)
+                self.word(t).add('PREPOSITION', ('PR', t))
+            else:
+                raise ZilError('%s: %s in SYNTAX' % (where, show(y)))
+        act = str(rhs[0])
+        pre = str(rhs[1]) if len(rhs) > 1 and not is_false(rhs[1]) else None
+        name = str(rhs[2]) if len(rhs) > 2 else (act[2:] if act.startswith('V-') else act)
+        if name not in self.action_rtn:
+            self.actions.append(name)
+            self.action_rtn[name] = act
+            self.preaction[name] = pre
+        else:
+            if self.action_rtn[name] != act:
+                raise ZilError('%s: action %s has two routines' % (where, name))
+            if pre and not self.preaction[name]:
+                self.preaction[name] = pre
+            elif pre and self.preaction[name] != pre:
+                raise ZilError('%s: action %s has two preactions' % (where, name))
+        if verb not in self.verbs:
+            self.verbs.append(verb)
+        self.word(verb).add('VERB', ('ACT', verb))
+        self.syntaxes.append((verb, (nobj, preps[0], preps[1], find[0], find[1],
+                                     locs[0], locs[1], name), where))
+
+    # ---- helpers
+
+    def wtext(self, w):
+        if isinstance(w, Atom):
+            return str(w).lower()
+        if isinstance(w, Str):
+            return w.s.lower()
+        if isinstance(w, Char):
+            return w.c.lower()
+        raise ZilError('not a word: %s' % show(w))
+
+    def word(self, text):
+        """The vocabulary entry for a word: words that are the same in a V3
+        dictionary entry are one entry, as in ZILCH."""
+        k = zkey(text)
+        if k not in self.words:
+            self.words[k] = Word(text)
+        return self.words[k]
+
+    def flag(self, n):
+        if n not in self.flags:
+            self.flags.append(n)
+
+    def prop(self, n):
+        if n not in self.props:
+            self.props.append(n)
+
+    def object(self, x, kind, where):
+        n = str(x[1])
+        if n in self.objnames:
+            raise ZilError('%s: OBJECT %s twice' % (where, n))
+        o = Obj(n, kind, x[2:], where)
+        for p in x[2:]:
+            if not isinstance(p, List) or not p:
+                raise ZilError('%s: bad property %s in %s' % (where, show(p), n))
+            pn = str(p[0])
+            vals = list(p[1:])
+            if pn in ('IN', 'LOC') and len(vals) == 1 and isinstance(vals[0], Atom):
+                o.parent = str(vals[0])
+            elif pn == 'DESC':
+                o.desc = zil_text_exact(vals[0].s)
+            elif pn == 'FLAGS':
+                for f in vals:
+                    self.flag(str(f))
+                    o.flags.append(str(f))
+            elif pn == 'SYNONYM':
+                for w in vals:
+                    self.word(self.wtext(w)).add('OBJECT', ('O', 1))
+                self.prop('SYNONYM')
+                o.plist.append(('SYNONYM', vals))
+            elif pn == 'ADJECTIVE':
+                for w in vals:
+                    t = self.wtext(w)
+                    if t not in self.adjectives:
+                        self.adjectives.append(t)
+                    self.word(t).add('ADJECTIVE', ('A', t))
+                self.prop('ADJECTIVE')
+                o.plist.append(('ADJECTIVE', vals))
+            else:
+                if pn == 'PSEUDO':
+                    for w in vals[0::2]:
+                        self.word(self.wtext(w))
+                self.prop(pn)
+                o.plist.append((pn, vals))
+        self.objnames[n] = len(self.objects)
+        self.objects.append(o)
+
+
+# --------------------------------------------------------------------------
+# Macros of GMACROS.ZIL, expanded here rather than evaluated as MDL
+
+MACROS = {'TELL', 'VERB?', 'PRSO?', 'PRSI?', 'ROOM?', 'BSET', 'BCLEAR',
+          'BSET?', 'RFATAL', 'PROB', 'ENABLE', 'DISABLE', 'FLAMING?',
+          'OPENABLE?', 'ABS'}
+
+
+def listed(values, byte=False):
+    """An Inform array's values: in brackets, as Inform reads one plain
+    number N as N entries of 0; and a negative number in hex, as Inform
+    reads "0 -1" as 0 - 1."""
+    if byte:
+        vs = ['$%02X' % (int(v) & 0xff) if re.fullmatch(r'-[0-9]+', v) else v for v in values]
+    else:
+        vs = ['$%04X' % (int(v) & 0xffff) if re.fullmatch(r'-[0-9]+', v) else v for v in values]
+    for v in vs:
+        if v.startswith('-') or v.startswith('(-'):
+            raise ZilError('array value %s' % v)
+    return '[ %s ]' % ' '.join(vs) if vs else '0'
+
+
+def fold(x):
+    """A number computed when compiling: <* 8 2 36> is 576."""
+    if isinstance(x, Form) and head(x) in ('+', '-', '*', '/'):
+        vs = [fold(y) for y in x[1:]]
+        if all(isinstance(v, int) for v in vs) and vs:
+            r = vs[0]
+            for v in vs[1:]:
+                r = {'+': r + v, '-': r - v, '*': r * v, '/': int(r / v) if v else None}[head(x)]
+                if r is None:
+                    return x
+            return r
+    return x
+
+
+def template_ok(x, params):
+    if isinstance(x, Quote):
+        return True
+    if isinstance(x, LVal):
+        return str(x.x) in params
+    if isinstance(x, Form) and head(x) == 'FORM':
+        return all(template_ok(y, params) for y in x[1:])
+    return isinstance(x, (int, Str, Atom))      # these evaluate to themselves
+
+
+def expand_template(t, x, where):
+    params, body, w = t
+    if len(x) - 1 != len(params):
+        raise ZilError('%s: %s takes %d arguments' % (where, head(x), len(params)))
+    env = dict(zip(params, x[1:]))
+
+    def ev(y):
+        if isinstance(y, Quote):
+            return y.x
+        if isinstance(y, LVal):
+            return env[str(y.x)]
+        if isinstance(y, Form) and head(y) == 'FORM':
+            return Form([ev(z) for z in y[1:]])
+        return y
+    return ev(body)
+
+
+def expand_macro(x, g):
+    h = head(x)
+    if h in g.templates:
+        return expand_template(g.templates[h], x, '?')
+    args = list(x[1:])
+    if h == 'TELL':
+        out = []
+        i = 0
+        while i < len(args):
+            e = args[i]
+            i += 1
+            if isinstance(e, Atom):
+                if e in ('CRLF', 'CR'):
+                    out.append(Form([Atom('CRLF')]))
+                    continue
+                if i >= len(args):
+                    raise ZilError('TELL: %s at the end' % e)
+                o = args[i]
+                i += 1
+                op = {'DESC': 'PRINTD', 'D': 'PRINTD', 'OBJ': 'PRINTD', 'O': 'PRINTD',
+                      'A': 'PRINTA', 'AN': 'PRINTA', 'NUM': 'PRINTN', 'N': 'PRINTN',
+                      'CHAR': 'PRINTC', 'CHR': 'PRINTC', 'C': 'PRINTC'}.get(str(e))
+                if op:
+                    out.append(Form([Atom(op), o]))
+                else:
+                    out.append(Form([Atom('PRINT'), Form([Atom('GETP'), o, e])]))
+            elif isinstance(e, Str):
+                out.append(Form([Atom('PRINTI'), e]))
+            elif isinstance(e, (Form, LVal, GVal)):
+                out.append(Form([Atom('PRINT'), e]))
+            else:
+                raise ZilError('TELL: unknown %s' % show(e))
+        return Form([Atom('#TELL')] + out)
+    if h in ('VERB?', 'PRSO?', 'PRSI?', 'ROOM?'):
+        var = {'VERB?': 'PRSA', 'PRSO?': 'PRSO', 'PRSI?': 'PRSI', 'ROOM?': 'HERE'}[h]
+        vals = []
+        for a in args:
+            if isinstance(a, Atom):
+                vals.append(GVal(Atom('V?' + a)) if h == 'VERB?' else GVal(a))
+            else:
+                vals.append(a)
+        return Form([Atom('EQUAL?'), GVal(Atom(var))] + vals)
+    if h in ('BSET', 'BCLEAR', 'BSET?'):
+        op = {'BSET': 'FSET', 'BCLEAR': 'FCLEAR', 'BSET?': 'FSET?'}[h]
+        o = args[0]
+        fs = [Form([Atom(op), o, b if isinstance(b, Form) else GVal(b)]) for b in args[1:]]
+        if len(fs) == 1:
+            return fs[0]
+        if h == 'BSET?':
+            return Form([Atom('OR')] + fs)
+        return Form([Atom('PROG'), List()] + fs)
+    if h == 'RFATAL':
+        return Form([Atom('RETURN'), 2])
+    if h == 'PROB':
+        if len(args) > 1:
+            return Form([Atom('ZPROB'), args[0]])
+        return Form([Atom('G?'), args[0], Form([Atom('RANDOM'), 100])])
+    if h == 'ENABLE':
+        return Form([Atom('PUT'), args[0], GVal(Atom('C-ENABLED?')), 1])
+    if h == 'DISABLE':
+        return Form([Atom('PUT'), args[0], GVal(Atom('C-ENABLED?')), 0])
+    if h == 'FLAMING?':
+        return Form([Atom('AND'), Form([Atom('FSET?'), args[0], GVal(Atom('FLAMEBIT'))]),
+                     Form([Atom('FSET?'), args[0], GVal(Atom('ONBIT'))])])
+    if h == 'OPENABLE?':
+        return Form([Atom('OR'), Form([Atom('FSET?'), args[0], GVal(Atom('DOORBIT'))]),
+                     Form([Atom('FSET?'), args[0], GVal(Atom('CONTBIT'))])])
+    if h == 'ABS':
+        return Form([Atom('COND'), List([Form([Atom('L?'), args[0], 0]),
+                                         Form([Atom('-'), 0, args[0]])]),
+                     List([Atom('T'), args[0]])])
+    raise ZilError('macro %s' % h)
+
+
+# --------------------------------------------------------------------------
+# Routines: ZIL is an expression language, Inform 6 a statement language.
+# Each ZIL form is compiled for one of these destinations:
+#   EFFECT      the value is not used
+#   RET         the routine returns the value
+#   ('set', v)  the value is stored in variable v
+# and expressions with no control flow become Inform expressions.
+
+EFFECT = ('effect',)
+RET = ('ret',)
+
+# ops that are statements in Inform and have no value in ZIL (ZILCH
+# returns true when one ends a routine)
+STATEMENT_OPS = {'FSET', 'FCLEAR', 'MOVE', 'REMOVE', 'PRINTI', 'PRINT', 'PRINTB',
+                 'PRINTD', 'PRINTN', 'PRINTC', 'CRLF', '#TELL', 'PUT', 'PUTB',
+                 'PUTP', 'QUIT', 'RESTART', 'USL', 'READ', 'PRINTA', 'PRINTR',
+                 'DIROUT', 'DIRIN'}
+
+PREDICATES = {'EQUAL?', '==?', '=?', 'N==?', 'N=?', 'G?', 'L?', 'G=?', 'L=?',
+              '0?', 'ZERO?', '1?', 'FSET?', 'IN?', 'BTST', 'DLESS?', 'IGRTR?',
+              'NOT', 'AND', 'OR', 'VERIFY', 'SAVE', 'RESTORE', 'GRTR?', 'LESS?'}
+
+
+# routines whose every GETB reads a dictionary word's data bytes
+WORD_BYTE_ROUTINES = {'WT?'}
+
+
+class Gen:
+    """Generates one routine."""
+
+    def __init__(self, tr, r):
+        self.tr, self.r = tr, r
+        self.lines = []
+        self.depth = 1
+        self.locals = []            # Inform names, in order
+        self.localmap = {}          # ZIL local -> Inform name
+        self.loops = []             # [dest, kind, label]
+        self.ntemp = 0
+        self.nlabel = 0
+        self.free_temps = []
+
+    def err(self, msg):
+        raise ZilError('%s: %s: %s' % (self.r.where, self.r.name, msg))
+
+    def emit(self, s):
+        self.lines.append('    ' * self.depth + s)
+
+    def label(self):
+        self.nlabel += 1
+        return 'L%d' % self.nlabel
+
+    def temp(self):
+        self.ntemp += 1
+        n = 'tmp%d' % self.ntemp
+        self.locals.append(n)
+        if len(self.locals) > 15:
+            self.err('more than 15 locals with temporaries')
+        return n
+
+    # ---- the routine
+
+    def routine(self):
+        r = self.r
+        tr = self.tr
+        mode = 'ARG'
+        aux = []
+        self.optional = []
+        for a in r.args:
+            if isinstance(a, Str):
+                mode = a.s
+                if mode not in ('OPTIONAL', 'OPT', 'AUX', 'EXTRA'):
+                    self.err('argument mode %s' % mode)
+                continue
+            if isinstance(a, List):
+                n, init = str(a[0]), a[1]
+            else:
+                n, init = str(a), None
+            name = tr.local_name(n)
+            self.localmap[n] = name
+            self.locals.append(name)
+            if mode == 'ARG':
+                pass
+            elif mode in ('OPTIONAL', 'OPT'):
+                self.optional.append((name, init))
+            else:
+                aux.append((name, init))
+        if len(self.locals) > 15:
+            self.err('more than 15 locals')
+        # an optional argument's default was in the V3 routine header; an
+        # Inform local starts at 0. Calls in the code pass the default; for a
+        # routine also called indirectly (APPLY, a table), 0 stands for "not
+        # given", which Translator.check_defaults shows no caller passes
+        if r.name in tr.indirect:
+            for name, init in self.optional:
+                if init is not None and not is_false(init) and init != 0:
+                    self.emit('if (%s == 0) %s = %s;' % (name, name, strip_parens(self.val(init))))
+        for name, init in aux:
+            if init is not None and not is_false(init) and init != 0:
+                self.stmt(init, ('set', name))
+        self.uses_again = False
+        top = len(self.lines)
+        self.block(r.body, RET)
+        if self.uses_again:
+            self.lines.insert(top, '    .AGAIN_ROUTINE;')
+        # a routine ends with rtrue/rfalse/return on every path; Inform adds
+        # rtrue after the last statement anyway
+        return self.lines
+
+    # ---- blocks and statements
+
+    def block(self, forms, dest):
+        forms = [f for f in forms if not isinstance(f, Hash)]  # #DECL
+        if not forms:
+            self.store(dest, '0')
+            return
+        for f in forms[:-1]:
+            self.stmt(f, EFFECT)
+        self.stmt(forms[-1], dest)
+
+    def store(self, dest, expr):
+        """Deliver an Inform expression to dest."""
+        if dest == EFFECT:
+            if not re.fullmatch(r'[A-Za-z0-9_\-()]*', expr) or '(' in expr:
+                self.emit(expr + ';')
+        elif dest == RET:
+            if expr in ('1', 'true'):
+                self.emit('rtrue;')
+            elif expr in ('0', 'false'):
+                self.emit('rfalse;')
+            else:
+                self.emit('return %s;' % expr)
+        else:
+            if dest[1] != expr:
+                self.emit('%s = %s;' % (dest[1], strip_parens(expr)))
+
+    def stmt(self, x, dest):
+        x = self.macro(x)
+        if isinstance(x, List):
+            # a list where a form should be (a COND clause outside its
+            # COND): ZILCH compiled its elements in turn, an atom as nothing
+            self.block([y for y in x if not isinstance(y, Atom)], dest)
+            return
+        h = head(x)
+        if h == 'COND':
+            return self.s_cond(x, dest)
+        if h in ('REPEAT', 'PROG', 'BIND'):
+            return self.s_loop(x, dest)
+        if h == 'RETURN':
+            return self.s_return(x)
+        if h == 'AGAIN':
+            if not self.loops:
+                # outside any loop, AGAIN starts the routine's body again
+                self.uses_again = True
+                self.emit('jump AGAIN_ROUTINE;')
+                return
+            lp = self.loops[-1]
+            if lp[1] == 'REPEAT':
+                self.emit('continue;')
+            else:
+                lp[5] = True
+                self.emit('jump %s;' % lp[2])
+            return
+        if h == 'RTRUE':
+            self.emit('rtrue;')
+            return
+        if h == 'RFALSE':
+            self.emit('rfalse;')
+            return
+        if h in ('AND', 'OR'):
+            return self.s_andor(x, dest)
+        if h in ('SET', 'SETG') and dest == EFFECT:
+            self.s_set(x, ('set', self.var_name(x[1], h)))
+            return
+        if h in ('SET', 'SETG') and isinstance(dest, tuple) and dest[0] == 'set':
+            v = self.var_name(x[1], h)
+            self.s_set(x, ('set', v))
+            self.store(dest, v)
+            return
+        if h in ('SET', 'SETG') and dest == RET:
+            v = self.var_name(x[1], h)
+            self.s_set(x, ('set', v))
+            self.store(dest, v)
+            return
+        if h in STATEMENT_OPS:
+            self.s_statement(x)
+            if dest != EFFECT:
+                self.store(dest, '1')
+            return
+        if h in ('SAVE', 'RESTORE', 'VERIFY') or h in PREDICATES:
+            if dest == EFFECT:
+                c = self.test(x)
+                self.emit('if (%s) {}' % c) if not is_simple_cond(c) else None
+                return
+            c = self.test(x)
+            if dest == RET:
+                self.emit('if (%s) rtrue;' % c)
+                self.emit('rfalse;')
+            else:
+                self.emit('if (%s) %s = 1; else %s = 0;' % (c, dest[1], dest[1]))
+            return
+        e = self.val(x)
+        self.store(dest, e)
+
+    def macro(self, x):
+        while head(x) in MACROS or head(x) in self.tr.g.templates:
+            x = expand_macro(x, self.tr.g)
+        return x
+
+    def var_name(self, v, h):
+        if isinstance(v, LVal):
+            v = v.x
+        if isinstance(v, GVal):
+            v = v.x
+        n = str(v)
+        if h == 'SET':
+            if n in self.localmap:
+                return self.localmap[n]
+            if n in self.tr.g.globalnames:
+                return self.tr.global_name(n)
+            self.err('SET of unknown %s' % n)
+        if n in self.tr.g.globalnames:
+            return self.tr.global_name(n)
+        if n in self.localmap:
+            return self.localmap[n]
+        self.err('SETG of unknown %s' % n)
+
+    def s_set(self, x, dest):
+        self.stmt(x[2], dest)
+
+    def s_statement(self, x):
+        h = head(x)
+        a = x[1:]
+        if h == '#TELL':
+            for y in a:
+                self.s_statement(y)
+            return
+        if h == 'PRINTI':
+            self.emit('print %s;' % inform_string(zil_text_exact(a[0].s)))
+        elif h == 'PRINT':
+            if isinstance(a[0], Str):
+                self.emit('print %s;' % inform_string(zil_text_exact(a[0].s)))
+            else:
+                self.emit('print (string) %s;' % self.val(a[0]))
+        elif h == 'PRINTB':
+            self.emit('print (address) %s;' % self.val(a[0]))
+        elif h == 'PRINTD':
+            self.emit('print (name) %s;' % self.val(a[0]))
+        elif h == 'PRINTN':
+            self.emit('print %s;' % self.val(a[0]))
+        elif h == 'PRINTC':
+            self.emit('print (char) %s;' % self.val(a[0]))
+        elif h == 'PRINTA':
+            self.emit('PRINTA(%s);' % self.val(a[0]))
+        elif h == 'PRINTR':
+            self.emit('print %s;' % inform_string(zil_text_exact(a[0].s)))
+            self.emit('new_line;')
+        elif h == 'CRLF':
+            self.emit('new_line;')
+        elif h == 'FSET':
+            o, f = self.vals(a[:2])
+            self.emit('give %s %s;' % (o, f) if is_ident(f) else '@set_attr %s %s;' % (o, f))
+        elif h == 'FCLEAR':
+            o, f = self.vals(a[:2])
+            self.emit('give %s ~%s;' % (o, f) if is_ident(f) else '@clear_attr %s %s;' % (o, f))
+        elif h == 'MOVE':
+            o, p = self.vals(a[:2])
+            self.emit('move %s to %s;' % (o, p))
+        elif h == 'REMOVE':
+            self.emit('remove %s;' % self.val(a[0]))
+        elif h == 'PUT':
+            t, i, v = self.vals(a[:3])
+            self.emit('%s-->%s = %s;' % (paren(t), paren(i), strip_parens(v)))
+        elif h == 'PUTB':
+            t, i, v = self.vals(a[:3])
+            self.emit('%s->%s = %s;' % (paren(t), paren(i), strip_parens(v)))
+        elif h == 'PUTP':
+            o, p, v = self.vals(a[:3])
+            self.emit('ZPUTP(%s, %s, %s);' % (o, p, strip_parens(v)))
+        elif h == 'QUIT':
+            self.emit('quit;')
+        elif h == 'RESTART':
+            self.emit('@restart;')
+        elif h == 'USL':
+            self.emit('@show_status;')
+        elif h == 'DIROUT':
+            if len(a) != 1:
+                self.err('DIROUT with a table')
+            self.emit('@output_stream %s;' % self.val(a[0]))
+        elif h == 'DIRIN':
+            self.emit('@input_stream %s;' % self.val(a[0]))
+        elif h == 'READ':
+            b, p = self.vals(a[:2])
+            self.emit('read %s %s;' % (b, p))
+        else:
+            self.err('statement %s' % h)
+
+    def s_cond(self, x, dest):
+        clauses = []
+        for cl in x[1:]:
+            if is_false(cl):
+                continue                # a %<COND> that left nothing
+            if not isinstance(cl, List) or not cl:
+                self.err('COND clause %s' % show(cl)[:40])
+            clauses.append(cl)
+        first = True
+        opened = 0
+        for cl in clauses:
+            p = cl[0]
+            body = [b for b in cl[1:] if not isinstance(b, Hash)]
+            if isinstance(p, Atom) and p in ('T', 'ELSE'):
+                if not body:
+                    body = [1]          # (T) gives T
+                if first:
+                    self.block(body, dest)
+                else:
+                    self.emit('else {')
+                    self.depth += 1
+                    self.block(body, dest)
+                    self.depth -= 1
+                    self.emit('}')
+                self.close_opened(opened)
+                return
+            # a clause with no body gives its test's value
+            valued = not body and dest != EFFECT
+            mark = len(self.lines)
+            c = None if valued else self.test(p)
+            if not first and (valued or len(self.lines) > mark):
+                # statements must run before this test: in an else block
+                pre = self.lines[mark:]
+                del self.lines[mark:]
+                self.emit('else {')
+                self.lines.extend('    ' + ln for ln in pre)
+                self.depth += 1
+                opened += 1
+                first = True
+            if valued:
+                t = dest[1] if dest[0] == 'set' else self.temp()
+                self.stmt(p, ('set', t))
+                c = t
+            self.emit(('if (%s) {' if first else 'else if (%s) {') % strip_parens(c))
+            self.depth += 1
+            if valued:
+                self.store(dest, t)
+            else:
+                self.block(body, dest) if body else None
+            self.depth -= 1
+            self.emit('}')
+            first = False
+        if dest != EFFECT:
+            if first:
+                self.store(dest, '0')
+            else:
+                self.emit('else {')
+                self.depth += 1
+                self.store(dest, '0')
+                self.depth -= 1
+                self.emit('}')
+        self.close_opened(opened)
+
+    def close_opened(self, n):
+        while n:
+            self.depth -= 1
+            self.emit('}')
+            n -= 1
+
+    def s_loop(self, x, dest):
+        h = head(x)
+        a = list(x[1:])
+        if a and isinstance(a[0], Atom):
+            self.err('%s with an activation name' % h)
+        binds = a[0]
+        if not isinstance(binds, List):
+            self.err('%s without a binding list' % h)
+        for b in binds:
+            n, init = (str(b[0]), b[1]) if isinstance(b, List) else (str(b), None)
+            if n in self.localmap:
+                self.err('%s rebinds %s' % (h, n))
+            name = self.tr.local_name(n)
+            self.localmap[n] = name
+            self.locals.append(name)
+            if len(self.locals) > 15:
+                self.err('more than 15 locals')
+            self.emit('%s = 0;' % name) if init is None else self.stmt(init, ('set', name))
+        body = [b for b in a[1:] if not isinstance(b, Hash)]
+        if h == 'REPEAT':
+            self.loops.append([dest, 'REPEAT', None])
+            self.emit('while (true) {')
+            self.depth += 1
+            for f in body:
+                self.stmt(f, EFFECT)
+            self.depth -= 1
+            self.emit('}')
+            self.loops.pop()
+            return
+        # PROG and BIND: a block that RETURN leaves and AGAIN restarts
+        top, end = self.label(), self.label()
+        frame = [dest, 'PROG', top, end, False, False]
+        self.loops.append(frame)
+        mark = len(self.lines)
+        if body:
+            for f in body[:-1]:
+                self.stmt(f, EFFECT)
+            self.stmt(body[-1], dest)
+        else:
+            self.store(dest, '0')
+        self.loops.pop()
+        if frame[5]:                    # AGAIN restarts it
+            self.lines.insert(mark, '    ' * self.depth + '.%s;' % top)
+        if frame[4]:                    # RETURN leaves it
+            self.emit('.%s;' % end)
+
+    def s_return(self, x):
+        v = x[1] if len(x) > 1 else 1
+        if len(x) > 2:
+            self.err('RETURN to an activation')
+        if not self.loops:
+            self.stmt(v, RET)
+            return
+        lp = self.loops[-1]
+        dest = lp[0]
+        if dest == RET:
+            self.stmt(v, RET)
+            return
+        if dest == EFFECT:
+            if not isinstance(v, int):
+                self.stmt(v, EFFECT)
+        else:
+            self.stmt(v, dest)
+        if lp[1] == 'REPEAT':
+            self.emit('break;')
+        else:
+            lp[4] = True
+            self.emit('jump %s;' % lp[3])
+
+    def s_andor(self, x, dest):
+        h = head(x)
+        a = list(x[1:])
+        if not a:
+            self.store(dest, '1' if h == 'AND' else '0')
+            return
+        if dest == EFFECT:
+            # <AND a b c>: if (a && b) c;  <OR a b c>: if (~~(a || b)) c;
+            if len(a) == 1:
+                self.stmt(a[0], EFFECT)
+                return
+            conds = self.test_seq(a[:-1], h)
+            if conds is not None:
+                c = (' && ' if h == 'AND' else ' || ').join(paren_cond(c) for c in conds)
+                self.emit('if (%s) {' % c if h == 'AND' else 'if (~~(%s)) {' % c)
+                self.depth += 1
+                self.stmt(a[-1], EFFECT)
+                self.depth -= 1
+                self.emit('}')
+                return
+            # a test needs statements: nest the ifs
+            self.andor_nested(a, h, EFFECT)
+            return
+        # a value: AND gives the last value or false, OR the first true one
+        t = dest[1] if dest[0] == 'set' else None
+        if dest == RET:
+            for y in a[:-1]:
+                if h == 'AND':
+                    c = self.test(y)
+                    self.emit('if (~~(%s)) rfalse;' % strip_parens(c))
+                else:
+                    tv = self.temp_for(y)
+                    self.emit('if (%s) return %s;' % (tv, tv))
+            self.stmt(a[-1], RET)
+            return
+        # into a variable
+        if any(refs_var(y, t, self) for y in a[1:]):
+            t2 = self.temp()
+            self.s_andor(x, ('set', t2))
+            self.store(dest, t2)
+            return
+        self.andor_nested(a, h, dest)
+
+    def temp_for(self, y):
+        t = self.temp()
+        self.stmt(y, ('set', t))
+        return t
+
+    def andor_nested(self, a, h, dest):
+        depth0 = self.depth
+        n = 0
+        for i, y in enumerate(a):
+            last = i == len(a) - 1
+            if last:
+                self.stmt(y, dest)
+                break
+            if dest == EFFECT:
+                c = self.test(y)
+                self.emit(('if (%s) {' if h == 'AND' else 'if (~~(%s)) {') % strip_parens(c))
+            else:
+                self.stmt(y, dest)
+                self.emit(('if (%s) {' if h == 'AND' else 'if (~~%s) {') % dest[1])
+            self.depth += 1
+            n += 1
+        while n:
+            self.depth -= 1
+            self.emit('}')
+            n -= 1
+        assert self.depth == depth0
+
+    def test_seq(self, items, h):
+        """Inform conditions for items, or None if one needs statements
+        (which would then run whatever the earlier ones gave)."""
+        out = []
+        for i, y in enumerate(items):
+            mark = len(self.lines)
+            c = self.test(y)
+            if len(self.lines) > mark and i > 0:
+                del self.lines[mark:]
+                return None
+            out.append(c)
+        return out
+
+    # ---- tests: an Inform condition
+
+    def test(self, x):
+        x = self.macro(x)
+        h = head(x)
+        a = list(x[1:]) if isinstance(x, Form) else []
+        if isinstance(x, Atom) and x in ('T', 'ELSE'):
+            return 'true'
+        if is_false(x):
+            return 'false'
+        if h in ('EQUAL?', '==?', '=?'):
+            vs = self.vals(a)
+            if len(vs) < 2:
+                self.err('EQUAL? with one argument')
+            return '%s == %s' % (vs[0], ' or '.join(vs[1:]))
+        if h in ('N==?', 'N=?'):
+            vs = self.vals(a)
+            return '%s ~= %s' % (vs[0], ' and '.join(vs[1:]))
+        if h in ('G?', 'GRTR?'):
+            p, q = self.vals(a)
+            return '%s > %s' % (p, q)
+        if h in ('L?', 'LESS?'):
+            p, q = self.vals(a)
+            return '%s < %s' % (p, q)
+        if h == 'G=?':
+            p, q = self.vals(a)
+            return '%s >= %s' % (p, q)
+        if h == 'L=?':
+            p, q = self.vals(a)
+            return '%s <= %s' % (p, q)
+        if h in ('0?', 'ZERO?'):
+            return '%s == 0' % self.val(a[0])
+        if h == '1?':
+            return '%s == 1' % self.val(a[0])
+        if h == 'FSET?':
+            o, f = self.vals(a)
+            return '%s has %s' % (o, f)
+        if h == 'IN?':
+            o, p = self.vals(a)
+            return '%s in %s' % (o, p)
+        if h == 'BTST':
+            p, q = self.vals(a)
+            return '(%s & %s) == %s' % (p, q, q)
+        if h == 'DLESS?':
+            v = self.var_ref(a[0])
+            return '--%s < %s' % (v, self.val(a[1]))
+        if h == 'IGRTR?':
+            v = self.var_ref(a[0])
+            return '++%s > %s' % (v, self.val(a[1]))
+        if h == 'NOT':
+            c = self.test(a[0])
+            return '~~(%s)' % strip_parens(c)
+        if h in ('AND', 'OR'):
+            if not a:
+                return 'true' if h == 'AND' else 'false'
+            conds = self.test_seq(a, h)
+            if conds is not None:
+                return (' && ' if h == 'AND' else ' || ').join(paren_cond(c) for c in conds)
+            t = self.temp()
+            self.emit('%s = 0;' % t)
+            self.andor_test_nested(a, h, t)
+            return t
+        if h == 'VERIFY':
+            return 'ZVERIFY()'
+        if h == 'SAVE':
+            return 'ZSAVE()'
+        if h == 'RESTORE':
+            return 'ZRESTORE()'
+        if h in ('COND', 'REPEAT', 'PROG') or h in STATEMENT_OPS or h in ('RETURN', 'RTRUE', 'RFALSE'):
+            t = self.temp()
+            self.stmt(x, ('set', t))
+            return t
+        if h in ('SET', 'SETG'):
+            v = self.var_name(x[1], h)
+            mark = len(self.lines)
+            e = self.val(x[2])
+            if len(self.lines) > mark or needs_stmt(x[2]):
+                pass
+            return '(%s = %s) ~= 0' % (v, strip_parens(e))
+        e = self.val(x)
+        return e
+
+    def andor_test_nested(self, a, h, t):
+        n = 0
+        for i, y in enumerate(a):
+            c = self.test(y)
+            if i == len(a) - 1:
+                if h == 'AND':
+                    self.emit('if (%s) %s = 1;' % (strip_parens(c), t))
+                else:
+                    self.emit('if (%s) %s = 1;' % (strip_parens(c), t))
+                break
+            if h == 'AND':
+                self.emit('if (%s) {' % strip_parens(c))
+            else:
+                self.emit('if (%s) %s = 1;' % (strip_parens(c), t))
+                self.emit('else {')
+            self.depth += 1
+            n += 1
+        while n:
+            self.depth -= 1
+            self.emit('}')
+            n -= 1
+
+    # ---- values: an Inform expression
+
+    def vals(self, items):
+        """Expressions for items, in ZIL's order: left to right. Inform
+        evaluates operands right to left (and reads a plain variable only
+        when the instruction runs), so operands whose order matters are put
+        in temporaries first, left to right; so is every operand before one
+        that needed statements of its own."""
+        out = []
+        for i, y in enumerate(items):
+            mark = len(self.lines)
+            e = self.val(y)
+            if len(self.lines) > mark:
+                for j in range(i):
+                    if not is_pure(out[j]):
+                        t = self.temp()
+                        self.lines.insert(mark, '    ' * self.depth + '%s = %s;' % (t, strip_parens(out[j])))
+                        mark += 1
+                        out[j] = t
+            out.append(e)
+        if len(out) < 2:
+            return out
+        info = [self.expr_info(e) for e in out]
+        last = -1
+        for j in range(len(out)):
+            for i in range(j + 1, len(out)):
+                if affects(info[i], info[j]) or affects(info[j], info[i]):
+                    last = j
+        for k in range(last + 1):
+            if is_pure(out[k]):
+                continue
+            if info[k]['simple'] and not any(affects(info[i], info[k]) for i in range(k + 1, len(out))):
+                continue
+            t = self.temp()
+            self.emit('%s = %s;' % (t, strip_parens(out[k])))
+            out[k] = t
+            info[k] = self.expr_info(t)
+        return out
+
+    def expr_info(self, e):
+        """What an Inform expression we made does: calls (which may change
+        globals and memory, and print), the variables it sets and reads."""
+        s = re.sub(r'"[^"]*"|\'[^\']*\'', '0', e)
+        calls = [c for c in re.findall(r'\b([A-Za-z_][A-Za-z0-9_]*)\s*\(', s)
+                 if c not in PURE_FUNCS]
+        sets = set(re.findall(r'\b([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)', s))
+        sets |= set(re.findall(r'(?:\+\+|--)([A-Za-z_][A-Za-z0-9_]*)', s))
+        # an assignment to anything but a variable writes memory
+        memwrite = bool(re.search(r'(?:\]|\)|-->|->)\s*[A-Za-z0-9_]*\s*=(?!=)', s)) or any(
+            v not in self.variables() for v in sets)
+        ids = set(re.findall(r'\b[A-Za-z_][A-Za-z0-9_]*\b', s))
+        reads = ids & self.variables()
+        return {'call': bool(calls) or memwrite or 'random' in calls,
+                'sets': sets & self.variables(),
+                'reads': reads,
+                'globals': reads & self.tr.global_idents(),
+                'mem': '->' in s or any(c in PURE_FUNCS for c in re.findall(r'\b([A-Za-z_]\w*)\s*\(', s)),
+                'simple': bool(re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', e))}
+
+    def variables(self):
+        return set(self.locals) | self.tr.global_idents()
+
+    def var_ref(self, v):
+        if isinstance(v, (LVal, GVal)):
+            v = v.x
+        n = str(v)
+        if n in self.localmap:
+            return self.localmap[n]
+        if n in self.tr.g.globalnames:
+            return self.tr.global_name(n)
+        self.err('unknown variable %s' % n)
+
+    def val(self, x):
+        x = self.macro(x)
+        tr = self.tr
+        if isinstance(x, bool):
+            return '1' if x else '0'
+        if isinstance(x, int):
+            return str(x) if x >= 0 else '(%d)' % x
+        if isinstance(x, Str):
+            return inform_string(zil_text_exact(x.s))
+        if isinstance(x, Char):
+            return str(ord(x.c))
+        if isinstance(x, LVal):
+            n = str(x.x)
+            if n not in self.localmap:
+                self.err('unknown local .%s' % n)
+            return self.localmap[n]
+        if isinstance(x, GVal):
+            return tr.gval(str(x.x), self)
+        if isinstance(x, Atom):
+            if x == 'T':
+                return '1'
+            return tr.atom_value(str(x), self)
+        if isinstance(x, Quote):
+            return tr.atom_value(str(x.x), self) if isinstance(x.x, Atom) else self.val(x.x)
+        if is_false(x):
+            return '0'
+        h = head(x)
+        if h is None:
+            if isinstance(x, Form) and isinstance(x[0], (LVal, GVal)):
+                self.err('a call through a variable: %s' % show(x)[:50])
+            self.err('cannot compile %s' % show(x)[:60])
+        a = list(x[1:])
+        if h in ('COND', 'REPEAT', 'PROG', 'BIND', 'AND', 'OR', 'RETURN',
+                 'RTRUE', 'RFALSE', 'AGAIN') or h in STATEMENT_OPS:
+            t = self.temp()
+            self.stmt(x, ('set', t))
+            return t
+        if h in PREDICATES or h in ('SAVE', 'RESTORE', 'VERIFY'):
+            c = self.test(x)
+            if c in ('ZSAVE()', 'ZRESTORE()', 'ZVERIFY()'):
+                return c
+            return '(%s)' % c
+        if h in ('SET', 'SETG'):
+            v = self.var_name(x[1], h)
+            e = self.val(x[2])
+            return '(%s = %s)' % (v, strip_parens(e))
+        if h == '+':
+            vs = self.vals(a)
+            return '(%s)' % ' + '.join(vs)
+        if h == '-':
+            vs = self.vals(a)
+            if len(vs) == 1:
+                return '(-%s)' % vs[0]
+            return '(%s)' % ' - '.join(vs)
+        if h == '*':
+            return '(%s)' % ' * '.join(self.vals(a))
+        if h == '/':
+            return '(%s)' % ' / '.join(self.vals(a))
+        if h == 'MOD':
+            return '(%s)' % ' % '.join(self.vals(a))
+        if h in ('BAND', 'ANDB'):
+            return '(%s)' % ' & '.join(self.vals(a))
+        if h in ('BOR', 'ORB'):
+            return '(%s)' % ' | '.join(self.vals(a))
+        if h == 'BCOM':
+            return '(~%s)' % self.val(a[0])
+        if h == 'GET':
+            t, i = self.vals(a)
+            return '(%s-->%s)' % (paren(t), paren(i))
+        if h == 'GETB':
+            t, i = self.vals(a)
+            if self.r.name in WORD_BYTE_ROUTINES or (
+                    isinstance(a[1], GVal) and str(a[1].x) in ('P-PSOFF', 'P-P1OFF')):
+                return 'ZWORD_BYTE(%s, %s)' % (t, i)
+            return '(%s->%s)' % (paren(t), paren(i))
+        if h in ('TABLE', 'LTABLE', 'PTABLE', 'ITABLE', 'PLTABLE'):
+            return self.tr.table(x, None, self.r.where)
+        if h == 'NTH':
+            t, i = self.vals(a)
+            return '(%s-->(%s - 1))' % (paren(t), i)
+        if h == 'REST':
+            if len(a) == 1:
+                return '(%s + 1)' % self.val(a[0])
+            t, i = self.vals(a)
+            return '(%s + %s)' % (t, i)
+        if h == 'BACK':
+            if len(a) == 1:
+                return '(%s - 1)' % self.val(a[0])
+            t, i = self.vals(a)
+            return '(%s - %s)' % (t, i)
+        if h == 'LOC':
+            return 'parent(%s)' % self.val(a[0])
+        if h == 'FIRST?':
+            return 'child(%s)' % self.val(a[0])
+        if h == 'NEXT?':
+            return 'sibling(%s)' % self.val(a[0])
+        if h == 'GETP':
+            o, p = self.vals(a)
+            return 'ZGETP(%s, %s)' % (o, p)
+        if h == 'GETPT':
+            o, p = self.vals(a)
+            return 'ZGETPT(%s, %s)' % (o, p)
+        if h == 'PTSIZE':
+            return 'ZPTSIZE(%s)' % self.val(a[0])
+        if h == 'NEXTP':
+            o, p = self.vals(a)
+            return 'ZNEXTP(%s, %s)' % (o, p)
+        if h == 'RANDOM':
+            return 'random(%s)' % self.val(a[0])
+        if h == 'VALUE':
+            if isinstance(a[0], Atom):
+                return self.var_ref(a[0])
+            return 'ZVALUE(%s)' % self.val(a[0])
+        if h == 'APPLY':
+            vs = self.vals(a)
+            if len(vs) > 4:
+                self.err('APPLY with more than 3 arguments')
+            return 'indirect(%s)' % ', '.join(vs)
+        if h in ('PUSH', 'RSTACK', 'POP', 'ASSIGNED?'):
+            self.err('%s is not supported' % h)
+        if h in tr.g.routinenames:
+            return tr.call(h, a, self)
+        self.err('unknown operation %s' % h)
+
+
+# functions we call that change nothing
+PURE_FUNCS = {'parent', 'child', 'sibling', 'ZGETP', 'ZGETPT', 'ZPTSIZE', 'ZNEXTP',
+              'ZVALUE', 'ZWORD_BYTE'}
+
+
+def affects(a, b):
+    """True if evaluating Inform expression a (expr_info) can change what
+    b gives or does, or the two cannot swap (two calls)."""
+    if a['call']:
+        return b['call'] or bool(b['globals']) or b['mem'] or bool(b['sets'] & set())
+    if a['sets']:
+        return bool(a['sets'] & (b['reads'] | b['sets']))
+    return False
+
+
+def is_pure(e):
+    return bool(re.fullmatch(r'\(?-?[0-9]+\)?|"[^"]*"|\'[^\']*\'', e))
+
+
+def is_ident(e):
+    return bool(re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', e))
+
+
+def is_simple_cond(c):
+    return bool(re.fullmatch(r'[A-Za-z0-9_ =~<>()]*', c)) and '(' not in c
+
+
+def needs_stmt(x):
+    return head(x) in ('COND', 'REPEAT', 'PROG', 'AND', 'OR')
+
+
+def paren(e):
+    if re.fullmatch(r'[A-Za-z0-9_]+|\(.*\)', e) and balanced_outer(e):
+        return e
+    return '(%s)' % e
+
+
+def paren_cond(c):
+    if re.fullmatch(r'[A-Za-z0-9_]+', c) or (c.startswith('(') and balanced_outer(c)):
+        return c
+    return '(%s)' % c
+
+
+def balanced_outer(e):
+    """True if e is one parenthesised group (or has no outer parens)."""
+    if not e.startswith('('):
+        return True
+    depth = 0
+    instr = None
+    for i, c in enumerate(e):
+        if instr:
+            if c == instr:
+                instr = None
+            continue
+        if c in '"\'':
+            instr = c
+        elif c == '(':
+            depth += 1
+        elif c == ')':
+            depth -= 1
+            if depth == 0 and i != len(e) - 1:
+                return False
+    return True
+
+
+def strip_parens(e):
+    while e.startswith('(') and e.endswith(')') and balanced_outer(e):
+        e = e[1:-1]
+    return e
+
+
+def refs_var(x, v, gen):
+    """True if ZIL x mentions the variable whose Inform name is v."""
+    if isinstance(x, LVal):
+        return gen.localmap.get(str(x.x)) == v
+    if isinstance(x, GVal):
+        return gen.tr.global_name(str(x.x)) == v if str(x.x) in gen.tr.g.globalnames else False
+    if isinstance(x, (Form, List)):
+        if head(x) in ('SET', 'SETG') and isinstance(x[1], Atom):
+            n = str(x[1])
+            if gen.localmap.get(n) == v:
+                return True
+        return any(refs_var(y, v, gen) for y in x)
+    return False
+
+
+# --------------------------------------------------------------------------
+# The translation of a whole game
+
+
+class Translator:
+    def __init__(self, g, release, serial, order=None, abbreviations=()):
+        self.g = g
+        self.abbreviations = list(abbreviations)
+        self.order_objects, self.order_flags = [], []
+        if order:
+            with open(order) as f:
+                for line in f:
+                    w = line.split()
+                    if not w or w[0].startswith('#'):
+                        continue
+                    if w[0] == 'object':
+                        self.order_objects.append((int(w[1]), w[2]))
+                    elif w[0] == 'flag':
+                        self.order_flags.append((w[2], int(w[1])))
+                    else:
+                        raise ZilError('%s: %s' % (order, line.strip()))
+        self.release, self.serial = release, serial
+        self.out = []
+        self.arrays = []            # lines of Array directives
+        self.late_arrays = []       # arrays that name objects
+        self.ntable = 0
+        self.names = {}             # Inform name -> what (for collisions)
+        self.individual = set()
+        self.wordnum = {}           # (ACT/A/PR/B, word key) -> number
+        self.wordconst = {}         # (ACT/A/PR/B, word key) -> constant
+        self.per_wrappers = {}      # name -> routine: exits' PER with defaults
+        self.objnum = {}            # object -> Z-machine object number
+        self.globalnum = {}         # global -> Z-machine variable number
+
+    # ---- names
+
+    def claim(self, inform, what):
+        k = inform.lower()
+        if k in self.names and self.names[k] != what:
+            raise ZilError('the Inform name %s is both %s and %s' % (inform, self.names[k], what))
+        self.names[k] = what
+        return inform
+
+    def global_name(self, n):
+        return ident(n)
+
+    def global_idents(self):
+        if not hasattr(self, '_gids'):
+            self._gids = {ident(n) for n, v, w in self.g.globals}
+        return self._gids
+
+    def local_name(self, n):
+        s = ident(n)
+        if s.lower() in self.names:
+            s = 'l_' + s
+        return s
+
+    def gval(self, n, gen):
+        g = self.g
+        if n in g.globalnames:
+            return ident(n)
+        if n in g.constnames:
+            return ident(n)
+        if n in g.objnames:
+            return ident(n)
+        if n in g.flags:
+            return ident(n)
+        if n.startswith('P?') and n[2:] in g.props:
+            return self.prop_name(n[2:])
+        if n.startswith('V?') and n[2:] in g.action_rtn:
+            return ident(n)
+        if n.startswith('W?'):
+            return self.word_ref(n[2:].lower())
+        if n.startswith(('ACT?', 'PR?', 'A?', 'B?')):
+            kind, t = n.split('?', 1)
+            return self.pos_value((kind, t.lower()))
+        if n.startswith(('PS?', 'P1?')):
+            return ident(n)
+        if n in ('PREACTIONS', 'ACTIONS', 'VERBS', 'PREPOSITIONS', 'LOW-DIRECTION'):
+            return ident(n)
+        if n in g.routinenames:
+            return ident(n)
+        if n in g.setg and isinstance(g.setg[n], int):
+            return str(g.setg[n])
+        gen.err('unknown ,%s' % n)
+
+    def atom_value(self, n, gen):
+        g = self.g
+        if n in g.routinenames:
+            return ident(n)
+        if n in g.objnames:
+            return ident(n)
+        if n in g.flags or n in g.constnames:
+            return ident(n)
+        gen.err('unknown atom %s' % n)
+
+    def prop_name(self, p):
+        """P?X, as ident() spells it: PQX (no game atom has a ? there)."""
+        return ident('P?' + str(p))
+
+    # ZILCH named the words of punctuation (W?PERIOD is ".")
+    PUNCTUATION = {'period': '.', 'comma': ',', 'quote': '"'}
+
+    def word_ref(self, text):
+        text = self.PUNCTUATION.get(text, text)
+        self.g.word(text)
+        return dict_word(text)
+
+    def call(self, name, args, gen):
+        r = self.g.routines[self.g.routinenames[name]]
+        params = routine_params(r)
+        if len(args) > len(params):
+            gen.err('%s called with %d arguments' % (name, len(args)))
+        if len(args) > 3:
+            gen.err('%s called with more than 3 arguments (V3)' % name)
+        vs = gen.vals(args)
+        # optional arguments that were not given get their defaults: a V3
+        # routine's header held them, an Inform routine's locals start at 0
+        for pn, kind, init in params[len(args):]:
+            if kind == 'OPTIONAL' and init is not None and not is_false(init) and init != 0:
+                vs.append(gen.val(init))
+        while vs and len(vs) > len(args) and vs[-1] == '0':
+            vs.pop()
+        if len(vs) > 3:
+            gen.err('%s needs more than 3 arguments (V3)' % name)
+        return '%s(%s)' % (ident(name), ', '.join(strip_parens(v) for v in vs))
+
+    # ---- tables
+
+    def table(self, x, name=None, where=''):
+        """An Array directive for a ZIL table form; returns its name."""
+        h = head(x)
+        a = list(x[1:])
+        flags = set()
+        if h == 'ITABLE':
+            return self.itable(a, name)
+        while a and isinstance(a[0], List):
+            flags |= {str(f) for f in a[0]}
+            a = a[1:]
+        pure = h in ('PTABLE', 'PLTABLE') or 'PURE' in flags
+        length = h in ('LTABLE', 'PLTABLE') or 'LENGTH' in flags
+        byte = 'BYTE' in flags
+        if name is None:
+            self.ntable += 1
+            name = 'TBL_%d' % self.ntable
+        items = []
+        has_byte_items = any(isinstance(y, Hash) and y.typ == 'BYTE' for y in a)
+        for y in a:
+            if isinstance(y, Hash) and y.typ == 'BYTE':
+                items.append(('b', self.const_value(y.x, where)))
+            elif head(y) in ('TABLE', 'LTABLE', 'PTABLE', 'ITABLE', 'PLTABLE'):
+                items.append(('w', self.table(y, None, where)))
+            else:
+                items.append(('b' if byte else 'w', self.const_value(y, where)))
+        if length:
+            items.insert(0, ('b' if byte else 'w', str(len(a))))
+        late = any(not re.fullmatch(r'-?[0-9]+', v) for k, v in items)
+        kind = 'static ' if pure else ''
+        if has_byte_items or byte:
+            if all(k == 'b' for k, v in items):
+                line = 'Array %s %s-> %s;' % (name, kind, listed((v for k, v in items), True))
+            else:
+                # words and bytes mixed: as bytes, so every word must be a number
+                bs = []
+                for k, v in items:
+                    if k == 'b':
+                        bs.append(v)
+                    else:
+                        if not re.fullmatch(r'-?[0-9]+', v):
+                            raise ZilError('%s: word %s in a byte table' % (where, v))
+                        n = int(v) & 0xffff
+                        bs += [str(n >> 8), str(n & 255)]
+                line = 'Array %s %s-> %s;' % (name, kind, listed(bs, True))
+        else:
+            line = 'Array %s %s--> %s;' % (name, kind, listed(v for k, v in items))
+            if not items:
+                line = 'Array %s %s--> 0;' % (name, kind)
+        (self.late_arrays if late else self.arrays).append(line)
+        return name
+
+    def itable(self, a, name):
+        if name is None:
+            self.ntable += 1
+            name = 'TBL_%d' % self.ntable
+        prefix = None
+        if a and isinstance(a[0], Atom) and str(a[0]) in ('NONE', 'BYTE', 'WORD'):
+            prefix = str(a[0])
+            a = a[1:]
+        n = fold(a[0])
+        if not isinstance(n, int) or n < 1:
+            raise ZilError('ITABLE of %s elements' % show(a[0]))
+        a = a[1:]
+        flags = set()
+        if a and isinstance(a[0], List):
+            flags = {str(f) for f in a[0]}
+            a = a[1:]
+        if 'LEXV' in flags:
+            # a parse buffer: maximum words, words read, then 4-byte entries
+            init = [self.const_value(y.x if isinstance(y, Hash) else y, '') for y in a]
+            if any(v != '0' for v in init):
+                raise ZilError('LEXV table with values')
+            self.arrays.append('Array %s -> %d 0 %s;' % (name, n, ' '.join(['0 0 0 0'] * n)))
+            return name
+        if 'BYTE' in flags or prefix == 'BYTE':
+            init = [self.const_value(y, '') for y in a] or ['0']
+            vals = (init * n)[:n] if init != ['0'] else None
+            if 'LENGTH' in flags:
+                body = ' '.join(vals) if vals else ' '.join(['0'] * n)
+                self.arrays.append('Array %s -> %s;' % (name, listed([str(n)] + body.split(), True)))
+            else:
+                self.arrays.append('Array %s -> %s;' % (name, listed(vals, True) if vals else str(n) if n > 1 else '[ 0 ]'))
+            return name
+        init = [self.const_value(y, '') for y in a]
+        if not init or init == ['0']:
+            # (Inform reads "--> 1" as a table of one 0 too, but say it plainly)
+            self.arrays.append('Array %s --> %d;' % (name, n) if n > 1 else 'Array %s --> [ 0 ];' % name)
+        else:
+            self.arrays.append('Array %s --> %s;' % (name, listed((init * n)[:n])))
+        return name
+
+    def const_value(self, x, where):
+        """An Inform constant for a ZIL value in a table or property."""
+        g = self.g
+        if isinstance(x, int):
+            return str(x)
+        if isinstance(x, Str):
+            return inform_string(zil_text_exact(x.s))
+        if is_false(x):
+            return '0'
+        if isinstance(x, Atom):
+            n = str(x)
+            if n == 'T':
+                return '1'
+            if n in g.routinenames or n in g.objnames or n in g.constnames:
+                return ident(n)
+            if n in g.flags:
+                return ident(n)
+            if n in g.globalnames and self.global_table(n):
+                # a GLOBAL's atom in a table is the table it holds
+                return self.global_table(n)
+            if n.startswith(('W?', 'P?', 'ACT?', 'PR?', 'A?', 'B?', 'V?')):
+                # constants ZILCH made: in a table, their atoms are their values
+                return self.const_value(GVal(x), where)
+            raise ZilError('%s: unknown %s in a table' % (where, n))
+        if isinstance(x, GVal):
+            n = str(x.x)
+            if n in g.objnames or n in g.constnames or n in g.routinenames or n in g.flags:
+                return ident(n)
+            if n.startswith('W?'):
+                return self.word_ref(n[2:].lower())
+            if n.startswith('P?'):
+                return self.prop_name(n[2:])
+            if n.startswith(('ACT?', 'PR?', 'A?', 'B?')):
+                kind, t = n.split('?', 1)
+                return self.pos_value((kind, t.lower()))
+            if n.startswith('V?'):
+                return ident(n)
+            if n in g.globalnames:
+                raise ZilError('%s: global ,%s in a table' % (where, n))
+            raise ZilError('%s: unknown ,%s in a table' % (where, n))
+        if isinstance(x, Char):
+            return str(ord(x.c))
+        if head(x) in ('TABLE', 'LTABLE', 'PTABLE', 'ITABLE', 'PLTABLE'):
+            return self.table(x, None, where)
+        if head(x) == '-' and len(x) == 2 and isinstance(x[1], int):
+            return str(-x[1])
+        raise ZilError('%s: cannot use %s in a table' % (where, show(x)[:50]))
+
+    # ---- the whole game
+
+    def find_indirect(self):
+        """Routines named as values (called by APPLY, from tables and
+        properties), and the arguments every APPLY passes."""
+        g = self.g
+        self.indirect = set()
+        self.apply_args = []            # (position, ZIL value, where)
+
+        def walk(x, where, is_head=False):
+            if isinstance(x, Atom) and not is_head and str(x) in g.routinenames:
+                self.indirect.add(str(x))
+            elif isinstance(x, GVal) and str(x.x) in g.routinenames:
+                self.indirect.add(str(x.x))
+            elif isinstance(x, (Form, List, Vector)):
+                if head(x) == 'APPLY':
+                    for k, y in enumerate(x[2:]):
+                        self.apply_args.append((k, y, where))
+                for i, y in enumerate(x):
+                    walk(y, where, isinstance(x, Form) and i == 0)
+            elif isinstance(x, Quote):
+                walk(x.x, where)
+        for r in g.routines:
+            walk(List(r.body), r.where)
+            for a in r.args:
+                if isinstance(a, List):
+                    walk(a[1], r.where)
+        # an exit's PER routine is called with no arguments
+        self.per = set()
+        exits = set(g.directions) | set(self.exit_props())
+        for o in g.objects:
+            for pn, vals in o.plist:
+                if pn in exits and len(vals) == 2 and vals[0] == 'PER':
+                    self.per.add(str(vals[1]))
+                else:
+                    walk(List(vals), o.where)
+        for n, v, w in g.globals + g.constants:
+            walk(List([v]), w)
+        for a in g.actions:
+            self.indirect.add(g.action_rtn[a])
+            if g.preaction[a]:
+                self.indirect.add(g.preaction[a])
+
+    def per_routine(self, n):
+        """What an exit names for its PER routine: the routine, or when it
+        has optional arguments whose defaults are not 0, and is not
+        otherwise called indirectly, a routine that passes them."""
+        g = self.g
+        r = g.routines[g.routinenames[n]]
+        if n in self.indirect:
+            return ident(n)
+        defaults = []
+        for pn, kind, init in routine_params(r):
+            if kind != 'OPTIONAL':
+                break
+            defaults.append(init)
+        if not any(d is not None and not is_false(d) and d != 0 for d in defaults):
+            return ident(n)
+        name = self.claim(ident(n) + '__PER', 'exit routine for ' + n)
+        if name not in self.per_wrappers:
+            gen = Gen(self, r)
+            args = ', '.join(strip_parens(gen.val(d)) if d is not None else '0' for d in defaults)
+            self.per_wrappers[name] = '[ %s; return %s(%s); ];' % (name, ident(n), args)
+        return name
+
+    def nonzero_constant(self, x):
+        g = self.g
+        if isinstance(x, int):
+            return x != 0
+        if isinstance(x, Atom):
+            return x == 'T' or str(x) in g.objnames or str(x) in g.routinenames
+        if isinstance(x, GVal):
+            n = str(x.x)
+            if n in g.objnames or n in g.routinenames or n.startswith(('P?', 'W?')):
+                return True
+            if n in g.constnames:
+                v = g.constants[g.constnames[n]][1]
+                return self.nonzero_constant(v)
+        if head(x) == 'COND':
+            # every clause gives a value that is not 0, and one always applies
+            clauses = list(x[1:])
+            return (bool(clauses) and all(isinstance(c, List) and len(c) > 1 and
+                                          self.nonzero_constant(c[-1]) for c in clauses)
+                    and clauses[-1][0] in ('T', 'ELSE'))
+        return isinstance(x, Str)
+
+    def check_defaults(self):
+        """For an indirectly called routine with an optional argument whose
+        default is not 0, no call may pass a value that could be 0 there."""
+        g = self.g
+        need = {}
+        for r in g.routines:
+            if r.name not in self.indirect:
+                continue
+            for k, (pn, kind, init) in enumerate(routine_params(r)):
+                if kind == 'OPTIONAL' and init is not None and not is_false(init) and init != 0:
+                    need.setdefault(k, []).append(r.name)
+        if not need:
+            return
+        for k, y, where in self.apply_args:
+            if k in need and not self.nonzero_constant(y):
+                raise ZilError('%s: APPLY passes %s as argument %d, and %s take a default there'
+                               % (where, show(y), k + 1, ', '.join(need[k])))
+        names = {n for ns in need.values() for n in ns}
+
+        def walk(x, where):
+            if isinstance(x, Form) and head(x) in names:
+                for k, y in enumerate(x[1:]):
+                    if k in need and head(x) in need[k] and not self.nonzero_constant(y):
+                        raise ZilError('%s: %s passes %s as argument %d, which has a default'
+                                       % (where, head(x), show(y), k + 1))
+            if isinstance(x, (Form, List)):
+                for y in x:
+                    walk(y, where)
+        for r in g.routines:
+            walk(List(r.body), r.where)
+
+    def run(self):
+        g = self.g
+        self.find_indirect()
+        self.check_defaults()
+        self.resolve_vocabulary()
+        self.choose_individual()
+        out = self.out
+        # the settings it is compiled with (Inform reads these !% lines)
+        out.append('!% -v3')
+        out.append('!% -~S')
+        out.append('!% $OMIT_SYMBOL_TABLE=1')
+        out.append('!% $MAX_DYNAMIC_STRINGS=0')
+        if self.abbreviations:
+            out.append('!%% $MAX_ABBREVS=%d' % len(self.abbreviations))
+        out.append('')
+        out.append('! %s, translated from ZIL by zil2inf.' % os.path.basename(g.main))
+        out.append('! Source files: %s.' % ', '.join(g.files))
+        lic = os.path.join(os.path.dirname(os.path.abspath(g.main)), 'LICENSE')
+        if os.path.exists(lic):
+            out.append('!')
+            out.append('! The source is under this license (its LICENSE file):')
+            out.append('!')
+            with open(lic, encoding='utf-8') as f:
+                for line in f.read().rstrip('\n').split('\n'):
+                    out.append(('! ' + line).rstrip())
+        out.append('')
+        if self.abbreviations:
+            out.append('! Infocom\'s abbreviations for this game (its FREQ file)')
+            for a in self.abbreviations:
+                out.append('Abbreviate %s;' % inform_string(a))
+            out.append('')
+        out.append('Release %d;' % self.release)
+        out.append('Serial "%s";' % self.serial)
+        out.append('')
+        # V3's status line shows global 0, 1 and 2: the room, score, moves
+        for n in ('HERE', 'SCORE', 'MOVES'):
+            if n not in g.globalnames:
+                raise ZilError('no GLOBAL %s for the status line' % n)
+        self.emit_flags()
+        self.emit_properties()
+        self.emit_constants()
+        self.emit_vocab_constants()
+        body = []
+        self.emit_routines(body)
+        self.emit_objects()
+        self.emit_globals()
+        self.emit_parser_tables()
+        out.append('')
+        out.append('! ---- tables')
+        out.extend(self.arrays)
+        out.extend(self.late_arrays)
+        out.extend(self.globals_out)
+        out.append('')
+        out.append('Constant MAX_DICT_ENTRIES = %d;' % len(DICT_WORDS))
+        out.extend(self.runtime())
+        out.append('')
+        if self.per_wrappers:
+            out.append('! exit routines that take optional arguments: an exit passes none')
+            out.extend(self.per_wrappers[n] for n in sorted(self.per_wrappers))
+            out.append('')
+        out.append('! the story starts at GO, after the word data is in place')
+        out.append('[ Main;')
+        out.append('    ZINIT_TREE();')
+        out.append('    ZINIT_WORDS();')
+        out.append('    GO();')
+        out.append('];')
+        out.append('')
+        out.extend(body)
+        return '\n'.join(out) + '\n'
+
+    def emit_flags(self):
+        g = self.g
+        if len(g.flags) > 32:
+            raise ZilError('%d flags: V3 has 32 attributes' % len(g.flags))
+        num = dict(self.order_flags) if self.order_flags else {f: i for i, f in enumerate(g.flags)}
+        if set(num) != set(g.flags):
+            raise ZilError('the order file does not number the flags %s' % sorted(set(g.flags) ^ set(num)))
+        byn = {a: f for f, a in num.items()}
+        self.out.append('! ---- flags (%d of 32), numbered as in the original' % len(g.flags))
+        for a in range(max(byn) + 1):
+            if a in byn:
+                self.out.append('Attribute %s;' % self.claim(ident(byn[a]), 'flag ' + byn[a]))
+            else:
+                self.out.append('Attribute UNUSED_FLAG_%d;' % a)
+        self.out.append('')
+
+    def choose_individual(self):
+        """The properties that do not fit in V3's 28 common ones become
+        Inform individual properties: candidates the code only reads and
+        writes (GETP, PUTP), never takes the address of (GETPT), with no
+        default but 0, and not held in bytes."""
+        g = self.g
+        props = [p for p in g.props if p != 'SYNONYM']
+        need = len(props) - COMMON_PROPERTIES_V3
+        addressed = set()
+
+        def walk(x):
+            if isinstance(x, (Form, List)):
+                # (a GETPT with a computed property, such as ,PRSO, is of a
+                # direction in these games: exits are always common)
+                if head(x) == 'GETPT' and len(x) == 3:
+                    a = x[2]
+                    if isinstance(a, GVal) and str(a.x).startswith('P?'):
+                        addressed.add(str(a.x)[2:])
+                for y in x:
+                    walk(y)
+        for r in g.routines:
+            walk(List(r.body))
+        for p in INDIVIDUAL_CANDIDATES:
+            if need <= 0:
+                break
+            if p not in props or p in addressed or p in g.directions or \
+                    p in ('ADJECTIVE', 'GLOBAL') or p in self.exit_props():
+                continue
+            d = g.propdef.get(p)
+            if d is not None and d != 0 and not is_false(d):
+                continue
+            self.individual.add(p)
+            need -= 1
+        if need > 0:
+            raise ZilError('%d properties: too many for V3' % len(props))
+
+    def emit_properties(self):
+        g = self.g
+        self.out.append('! ---- properties: SYNONYM is name; directions last, so they')
+        self.out.append('! have the highest numbers as in ZILCH')
+        ordinary = [p for p in g.props if p not in g.directions and p != 'SYNONYM']
+        common = [p for p in ordinary if p not in self.individual]
+        for p in common:
+            d = g.propdef.get(p)
+            dv = ' %s' % self.const_value(d, 'PROPDEF') if d is not None and d != 0 else ''
+            self.out.append('Property %s%s;' % (self.claim(self.prop_name(p), 'property ' + p), dv))
+        # ZILCH gave the directions the highest numbers, ending at 31: a
+        # direction's number is what the parser puts in PRSO
+        for i in range(COMMON_PROPERTIES_V3 - len(common) - len(g.directions)):
+            self.out.append('Property UNUSED_PROPERTY_%d;' % i)
+        for p in reversed(g.directions):
+            self.out.append('Property %s;' % self.claim(self.prop_name(p), 'property ' + p))
+        for p in sorted(self.individual):
+            self.out.append('Property individual %s;' % self.claim(self.prop_name(p), 'property ' + p))
+        self.out.append('Constant PQSYNONYM = name;')
+        if g.directions:
+            self.out.append('Constant LOW_DIRECTION = %s;' % self.prop_name(g.directions[-1]))
+        self.out.append('')
+
+    def emit_constants(self):
+        g = self.g
+        self.out.append('! ---- constants')
+        for n, v, where in g.constants:
+            name = self.claim(ident(n), 'constant ' + n)
+            if head(v) in ('TABLE', 'LTABLE', 'PTABLE', 'ITABLE', 'PLTABLE'):
+                self.table(v, name, where)
+                continue
+            if isinstance(v, int):
+                self.out.append('Constant %s = %d;' % (name, v))
+            elif is_false(v):
+                self.out.append('Constant %s = 0;' % name)
+            elif isinstance(v, Atom) and v == 'T':
+                self.out.append('Constant %s = 1;' % name)
+            elif isinstance(v, Str):
+                self.out.append('Constant %s = %s;' % (name, inform_string(zil_text_exact(v.s))))
+            elif isinstance(v, GVal) and str(v.x) in g.constnames:
+                self.out.append('Constant %s = %s;' % (name, ident(v.x)))
+            else:
+                raise ZilError('%s: CONSTANT %s = %s' % (where, n, show(v)[:40]))
+        self.out.append('')
+
+    def resolve_vocabulary(self):
+        """Synonyms take the data of their first word, as in ZILCH."""
+        g = self.g
+        for ws, where in g.synonyms:
+            main = g.word(ws[0])
+            for t in ws[1:]:
+                w = g.word(t)
+                w.synonym_of = ws[0]
+        # words named in code (W?...) are added while routines compile, so
+        # word data is fixed later, in emit_parser_tables
+
+    def word_data(self, w):
+        """(PS byte, first value, second value) for a word, as constants.
+        ZILCH gives object words and adjectives their parts of speech as it
+        meets them, then buzz words, prepositions, directions and verbs, in
+        that order (as its .zap lists them); a synonym has its first word's
+        parts of speech as well as its own. The first two with values fill
+        the two value bytes, and the first names the P1 bits."""
+        g = self.g
+        pos = list(w.pos)
+        seen = set()
+        src = w
+        while src.synonym_of is not None and src.synonym_of not in seen:
+            seen.add(src.synonym_of)
+            src = g.word(src.synonym_of)
+            for p, v in src.pos:
+                if p not in [q for q, _ in pos]:
+                    pos.append((p, v))
+        if not pos:
+            return None
+        stage = {'OBJECT': 0, 'ADJECTIVE': 0, 'BUZZ-WORD': 1, 'PREPOSITION': 2,
+                 'DIRECTION': 3, 'VERB': 4}
+        pos.sort(key=lambda pv: stage[pv[0]])
+        ps = 0
+        for p, v in pos:
+            ps |= PS[p]
+        ps |= P1[pos[0][0]]
+        vals = [self.pos_value(v) for p, v in pos[:2]]
+        while len(vals) < 2:
+            vals.append('0')
+        return (ps, vals[0], vals[1])
+
+    def canonical(self, t):
+        """The first word of a word's SYNONYM list (following the chain)."""
+        g = self.g
+        seen = set()
+        w = g.word(t)
+        while w.synonym_of is not None and w.synonym_of not in seen:
+            seen.add(w.synonym_of)
+            t = w.synonym_of
+            w = g.word(t)
+        return t
+
+    def pos_value(self, v):
+        kind, x = v
+        if kind == 'O':
+            return '1'
+        if kind == 'P':
+            return self.prop_name(x)
+        if kind in ('ACT', 'PR'):
+            x = self.canonical(x)
+        return self.wordconst[(kind, zkey(x))]
+
+    def emit_vocab_constants(self):
+        g = self.g
+        o = self.out
+        o.append('! ---- parts of speech and word numbers, as ZILCH assigns them')
+        for p, v in PS.items():
+            o.append('Constant %s = %d;' % (ident('PS?' + p), v))
+        for p, v in P1.items():
+            if p not in ('PREPOSITION', 'BUZZ-WORD'):
+                o.append('Constant %s = %d;' % (ident('P1?' + p), v))
+        o.append('Constant P1QNONE = 0;')
+        o.append('Constant OQANY = 1;')
+        for kind, ws in (('ACT', g.verbs), ('A', g.adjectives), ('PR', g.preps), ('B', g.buzz)):
+            canon = []
+            for t in ws:
+                if kind in ('ACT', 'PR') and g.word(t).synonym_of is not None:
+                    continue            # verbs and prepositions share their first word's
+                if zkey(t) not in [zkey(c) for c in canon]:
+                    canon.append(t)
+            if len(canon) > 255:
+                raise ZilError('more than 255 %s words' % kind)
+            for i, t in enumerate(canon):
+                self.wordnum[(kind, zkey(t))] = 255 - i
+                name = self.claim(ident('%s?%s' % (kind, t.upper())), kind + t)
+                self.wordconst[(kind, zkey(t))] = name
+                o.append('Constant %s = %d;' % (name, 255 - i))
+        for i, a in enumerate(g.actions):
+            o.append('Constant %s = %d;' % (self.claim(ident('V?' + a), 'action ' + a), i))
+        o.append('')
+
+    def global_order(self):
+        g = self.g
+        return ['HERE', 'SCORE', 'MOVES'] + [n for n, v, w in g.globals
+                                            if n not in ('HERE', 'SCORE', 'MOVES')]
+
+    def emit_objects(self):
+        g = self.g
+        for i, n in enumerate(self.global_order()):
+            self.globalnum[n] = 16 + i
+        for ob in g.objects:
+            if ob.parent is not None and ob.parent not in g.objnames:
+                raise ZilError('%s: %s is in unknown %s' % (ob.where, ob.name, ob.parent))
+        if self.order_objects:
+            if sorted(n for k, n in self.order_objects) != sorted(g.objnames):
+                raise ZilError('the order file does not list the objects %s' % sorted(
+                    set(g.objnames) ^ {n for k, n in self.order_objects}))
+            nums = [k for k, n in self.order_objects]
+            if nums != list(range(1, len(nums) + 1)):
+                raise ZilError('the order file does not number the objects 1 to %d' % len(nums))
+            order = [g.objects[g.objnames[n]] for k, n in self.order_objects]
+        else:
+            order = list(g.objects)
+        if len(order) + 4 > 255:
+            raise ZilError('%d objects: V3 allows 255, and Inform uses 4' % len(order))
+        # Inform numbers objects in the order they are declared, after its
+        # 4 class objects; byte data (exits, GLOBAL) holds these numbers
+        for i, ob in enumerate(order):
+            self.objnum[ob.name] = 5 + i
+        o = self.out
+        o.append('! ---- objects (%d, and Inform\'s 4 classes; 255 in V3), numbered as in' % len(order))
+        o.append('! the original (plus 4); ZINIT_TREE puts them in place')
+        for ob in order:
+            o.extend(self.object_def(ob))
+        o.append('#Iftrue (%s ~= 5 || %s ~= %d);' % (ident(order[0].name), ident(order[-1].name),
+                                                     4 + len(order)))
+        o.append('Message fatalerror "objects are not numbered as zil2inf assumed";')
+        o.append('#Endif;')
+        o.append('')
+        # ZILCH made each object the first child of its parent, in
+        # definition order: so moving them in that order makes the tree
+        tree = []
+        for ob in g.objects:
+            if ob.parent is not None:
+                tree += [ident(ob.name), ident(ob.parent)]
+        self.late_arrays.append('')
+        self.late_arrays.append('! ---- the object tree: (object, parent) in definition order')
+        self.late_arrays.append('Array TREE_DATA static --> %d %s;' % (len(tree) // 2, ' '.join(tree)))
+
+    def object_def(self, ob):
+        g = self.g
+        name = ident(ob.name)
+        head_ = 'Object %s %s' % (name, inform_string(ob.desc))
+        lines = [head_]
+        withs = []
+        for pn, vals in ob.plist:
+            withs.append(self.prop_value(ob, pn, vals))
+        if withs:
+            lines.append('    with ' + (',\n        '.join(withs)))
+        if ob.flags:
+            lines.append('    has ' + ' '.join(ident(f) for f in ob.flags))
+        lines[-1] += ';'
+        return lines
+
+    def byte_prop(self, ob, pn, data):
+        """A property whose ZIL value is bytes: an array that starts with a
+        V3 property size byte; the Inform property holds its address. Each
+        item of data is a byte (a number) or a word: (symbol,)."""
+        size = sum(2 if isinstance(b, tuple) else 1 for b in data)
+        if not 1 <= size <= 8:
+            raise ZilError('%s: %s of %s has %d bytes' % (ob.where, pn, ob.name, size))
+        an = 'PT_%s_%s' % (ident(ob.name), ident(pn))
+        words = ['(%d*32 + %s)' % (size - 1, self.prop_name(pn))]
+        d = list(data)
+        while d:
+            hi = d.pop(0)
+            if isinstance(hi, tuple):
+                words.append(hi[0])
+                continue
+            lo = d.pop(0) if d else 0
+            if isinstance(lo, tuple):
+                raise ZilError('%s: a word at an odd offset in %s' % (ob.where, pn))
+            if not (0 <= hi < 256 and 0 <= lo < 256):
+                raise ZilError('%s: byte out of range in %s' % (ob.where, pn))
+            words.append('$%04X' % (hi * 256 + lo))
+        self.late_arrays.append('Array %s --> %s;' % (an, listed(words)))
+        return '%s %s' % (self.prop_name(pn), an)
+
+    def adj_num(self, t):
+        """A?: a word's own adjective number, or its first word's."""
+        g = self.g
+        w = g.word(t)
+        while True:
+            for p, v in w.pos:
+                if p == 'ADJECTIVE':
+                    return self.wordnum[('A', zkey(v[1]))]
+            if w.synonym_of is None:
+                raise ZilError('%s is not an adjective' % t)
+            w = g.word(w.synonym_of)
+
+    def obj_byte(self, n, where):
+        n = str(n)
+        if n not in self.objnum:
+            raise ZilError('%s: unknown object %s' % (where, n))
+        return self.objnum[n]
+
+    def prop_value(self, ob, pn, vals):
+        g = self.g
+        w = ob.where
+        if pn == 'SYNONYM':
+            return 'name ' + ' '.join(dict_word(g.wtext(v)) for v in vals)
+        if pn == 'ADJECTIVE':
+            bs = []
+            for v in vals:
+                bs.append(self.adj_num(g.wtext(v)))
+            return self.byte_prop(ob, pn, bs)
+        if pn == 'GLOBAL':
+            return self.byte_prop(ob, pn, [self.obj_byte(v, w) for v in vals])
+        if pn in g.directions or pn in self.exit_props():
+            return self.exit(ob, pn, vals)
+        if pn == 'PSEUDO':
+            items = []
+            for i in range(0, len(vals), 2):
+                items.append(dict_word(g.wtext(vals[i])))
+                items.append(self.const_value(vals[i + 1], w))
+            return '%s %s' % (self.prop_name(pn), ' '.join(items))
+        return '%s %s' % (self.prop_name(pn), ' '.join(self.const_value(v, w) for v in vals))
+
+    def exit(self, ob, pn, vals):
+        """An exit, in ZILCH's V3 layout (see the constants in GVERBS):
+        UEXIT room; NEXIT string; FEXIT routine, pad; CEXIT room, flag
+        variable, string; DEXIT room, door, string, pad."""
+        g = self.g
+        w = '%s: exit %s of %s' % (ob.where, pn, ob.name)
+        v = [str(x) if isinstance(x, Atom) else x for x in vals]
+        if len(v) == 1 and isinstance(v[0], Str):
+            return self.byte_prop(ob, pn, [(self.const_value(v[0], w),)])
+        if len(v) == 2 and v[0] == 'SORRY' and isinstance(v[1], Str):
+            return self.byte_prop(ob, pn, [(self.const_value(v[1], w),)])
+        if len(v) == 2 and v[0] == 'PER':
+            return self.byte_prop(ob, pn, [(self.per_routine(str(v[1])),), 0])
+        if len(v) >= 2 and v[0] == 'TO':
+            room = self.obj_byte(v[1], w)
+            if len(v) == 2:
+                return self.byte_prop(ob, pn, [room])
+            if v[2] != 'IF':
+                raise ZilError(w + ': ' + show(List(vals)))
+            rest = v[3:]
+            s = '0'
+            if len(rest) >= 2 and rest[-2] == 'ELSE':
+                s = self.const_value(rest[-1], w)
+                rest = rest[:-2]
+            if len(rest) == 3 and rest[1] == 'IS' and rest[2] == 'OPEN':
+                return self.byte_prop(ob, pn, [room, self.obj_byte(rest[0], w), (s,), 0])
+            if len(rest) == 1:
+                if rest[0] not in g.globalnames:
+                    raise ZilError(w + ': %s is not a GLOBAL' % rest[0])
+                return self.byte_prop(ob, pn, [room, self.globalnum[rest[0]], (s,)])
+        raise ZilError(w + ': ' + show(List(vals)))
+
+    def global_table(self, n):
+        """The array holding a GLOBAL's initial table, or None."""
+        _, v, where = self.g.globals[self.g.globalnames[n]]
+        if head(v) not in ('TABLE', 'LTABLE', 'PTABLE', 'ITABLE', 'PLTABLE'):
+            return None
+        if not hasattr(self, 'gtables'):
+            self.gtables = {}
+        if n not in self.gtables:
+            self.gtables[n] = 'T_' + ident(n)
+            self.table(v, self.gtables[n], where)
+        return self.gtables[n]
+
+    def emit_globals(self):
+        g = self.g
+        lines = []
+        names = self.global_order()
+        for n in names:
+            _, v, where = g.globals[g.globalnames[n]]
+            name = ident(n)
+            if self.global_table(n):
+                lines.append('Global %s = %s;' % (name, self.global_table(n)))
+            elif isinstance(v, int) and v == 0 or is_false(v):
+                lines.append('Global %s;' % name)
+            else:
+                lines.append('Global %s = %s;' % (name, self.const_value(v, where)))
+        last = names[-1]
+        lines.append('#Iftrue (#g$%s ~= %d);' % (ident(last), len(names) - 1))
+        lines.append('Message fatalerror "globals are not numbered as zil2inf assumed";')
+        lines.append('#Endif;')
+        self.globals_out = ['', '! ---- globals: HERE, SCORE and MOVES first, for the status line'] + lines
+
+    def emit_routines(self, body):
+        g = self.g
+        for r in g.routines:
+            self.claim(ident(r.name), 'routine ' + r.name)
+        for n, v, w in g.globals:
+            self.claim(ident(n), 'global ' + n)
+        for ob in g.objects:
+            self.claim(ident(ob.name), 'object ' + ob.name)
+        errors = []
+        for r in g.routines:
+            gen = Gen(self, r)
+            try:
+                lines = gen.routine()
+            except ZilError as e:
+                errors.append(str(e))
+                continue
+            body.append('! %s (%s)' % (r.name, r.where))
+            body.append('[ %s%s;' % (ident(r.name), ''.join(' ' + n for n in gen.locals)))
+            body.extend(lines)
+            body.append('];')
+            body.append('')
+        if errors:
+            raise ZilError('\n'.join(errors))
+
+    def emit_parser_tables(self):
+        g = self.g
+        a = self.late_arrays
+        a.append('')
+        a.append('! ---- syntax tables, as ZILCH makes them: VERBS-->(255 - ACT?X) is')
+        a.append('! the syntaxes of verb X, latest first: a count, then 8 bytes each')
+        entries = {}
+        for verb, e, where in g.syntaxes:
+            entries.setdefault(zkey(self.canonical(verb)), []).append(e)
+        canon = []
+        for t in g.verbs:
+            if g.word(t).synonym_of is None and zkey(t) not in [zkey(c) for c in canon]:
+                canon.append(t)
+        if sorted(zkey(t) for t in canon) != sorted(entries):
+            raise ZilError('verbs and syntaxes do not agree: %s' % sorted(
+                set(zkey(t) for t in canon) ^ set(entries)))
+        vt = []
+        for i, t in enumerate(canon):
+            if self.wordnum[('ACT', zkey(t))] != 255 - i:
+                raise ZilError('verb numbers out of order')
+            es = list(reversed(entries.get(zkey(t), [])))
+            bs = [str(len(es))]
+            for nobj, p1, p2, f1, f2, l1, l2, act in es:
+                bs += [str(nobj), self.prep_num(p1), self.prep_num(p2),
+                       ident(f1) if f1 else '0', ident(f2) if f2 else '0',
+                       str(l1), str(l2), ident('V?' + act)]
+            n = 'ST_' + ident(t.upper())
+            a.append('Array %s static -> %s;' % (n, listed(bs, True)))
+            vt.append(n)
+        a.append('Array VERBS static --> %s;' % ' '.join(vt))
+        a.append('Array ACTIONS static --> %s;' % ' '.join(ident(g.action_rtn[x]) for x in g.actions))
+        a.append('Array PREACTIONS static --> %s;' % ' '.join(
+            ident(g.preaction[x]) if g.preaction[x] else '0' for x in g.actions))
+        canon = []
+        for t in g.preps:
+            if g.word(t).synonym_of is None and zkey(t) not in [zkey(c) for c in canon]:
+                canon.append(t)
+        pt = []
+        for t in reversed(canon):
+            pt += [dict_word(t), self.wordconst[('PR', zkey(t))]]
+        a.append('Array PREPOSITIONS static --> %d %s;' % (len(canon), ' '.join(pt)))
+        # dictionary data: the 3 bytes ZILCH put after each word's text
+        a.append('')
+        a.append('! ---- word data (WORD_DATA): ZILCH kept a part-of-speech byte and')
+        a.append('! two values in each dictionary entry; an Inform 6 dictionary is in')
+        a.append('! static memory and only the compiler fills its data bytes, so they')
+        a.append('! are here (word, PS byte, value, value), copied into WORD_BYTES by\n! entry number at the start')
+        items = []
+        nw = 0
+        for t, w in g.words.items():
+            d = self.word_data(w)
+            if d is None:
+                continue
+            ps, v1, v2 = d
+            items.append('%s %d %s %s' % (dict_word(t), ps, v1, v2))
+            nw += 1
+        a.append('Array WORD_DATA static --> %d' % nw)
+        for it in items:
+            a.append('    ' + it)
+        a.append(';')
+
+    def prep_num(self, t):
+        if t is None:
+            return '0'
+        return self.wordconst[('PR', zkey(self.canonical(t)))]
+
+    def runtime(self):
+        """Support routines: the Z-machine operations Inform 6 has no
+        statement for, and what reads the word data."""
+        extra = ''.join(' || p == %s' % self.prop_name(pn) for pn in self.exit_props())
+        return RUNTIME.replace(' || p == PQGLOBAL)', ' || p == PQGLOBAL%s)' % extra).strip('\n').split('\n')
+
+    def exit_props(self):
+        """Properties not directions that some object gives an exit (TO or
+        PER): ZILCH made all their values exits (Zork III's ENTER)."""
+        g = self.g
+        out = []
+        for ob in g.objects:
+            for pn, vals in ob.plist:
+                if pn not in g.directions and pn not in out and vals and \
+                        str(vals[0]) in ('TO', 'PER') and not isinstance(vals[0], Str):
+                    out.append(pn)
+        return out
+
+
+RUNTIME = r'''
+! ---- runtime support (zil2inf)
+
+Array WORD_BYTES -> 3 * MAX_DICT_ENTRIES;
+Global DICT_START;
+Global DICT_ENTRY_LEN;
+
+! the dictionary entry number of a word
+[ ZWORD_INDEX w;
+    return (w - DICT_START) / DICT_ENTRY_LEN;
+];
+
+! copy WORD_DATA into WORD_BYTES; MAIN calls this first
+[ ZINIT_WORDS d i n w;
+    d = 0-->4;
+    d = d + 1 + d->0;
+    DICT_ENTRY_LEN = d->0;
+    if (d-->0 ~= 0) {}
+    DICT_START = d + 3;
+    n = WORD_DATA-->0;
+    for (i = 0: i < n: i++) {
+        w = ZWORD_INDEX(WORD_DATA-->(1 + 4*i));
+        WORD_BYTES->(3*w) = WORD_DATA-->(2 + 4*i);
+        WORD_BYTES->(3*w + 1) = WORD_DATA-->(3 + 4*i);
+        WORD_BYTES->(3*w + 2) = WORD_DATA-->(4 + 4*i);
+    }
+];
+
+! put the objects in place, as ZILCH did: each its parent's first child
+[ ZINIT_TREE i n;
+    n = TREE_DATA-->0;
+    for (i = 0: i < n: i++)
+        move TREE_DATA-->(1 + 2*i) to TREE_DATA-->(2 + 2*i);
+];
+
+! <GETB word ,P-PSOFF> and the bytes after it: offset 4, 5 or 6 of a
+! dictionary word, as ZILCH laid it out
+[ ZWORD_BYTE w off;
+    if (w == 0) return 0->off;
+    return WORD_BYTES->(3*ZWORD_INDEX(w) + off - 4);
+];
+
+[ ZGETP o p r;
+    if (p >= 64) {
+        if (o provides p) return o.p;
+        return 0;
+    }
+    @get_prop o p -> r;
+    return r;
+];
+
+[ ZPUTP o p v;
+    if (p >= 64) { o.p = v; return; }
+    @put_prop o p v;
+];
+
+! GETPT: a property held in bytes (an exit, ADJECTIVE, GLOBAL) is an array
+! starting with its V3 size byte, so PTSIZE and GETB work on its data
+[ ZGETPT o p a;
+    if (p >= 64) return o.&p;
+    @get_prop_addr o p -> a;
+    if (a == 0) return 0;
+    if (p >= LOW_DIRECTION || p == PQADJECTIVE || p == PQGLOBAL) return (a-->0) + 2;
+    return a;
+];
+
+[ ZPTSIZE a r;
+    @get_prop_len a -> r;
+    return r;
+];
+
+[ ZNEXTP o p r;
+    @get_next_prop o p -> r;
+    return r;
+];
+
+[ ZVALUE v r;
+    @load [v] -> r;
+    return r;
+];
+
+[ ZSAVE;
+    save Ok;
+    rfalse;
+    .Ok;
+    rtrue;
+];
+
+[ ZRESTORE;
+    restore Ok;
+    rfalse;
+    .Ok;
+    rtrue;
+];
+
+[ ZVERIFY;
+    @verify ?Ok;
+    rfalse;
+    .Ok;
+    rtrue;
+];
+'''
+
+
+def routine_params(r):
+    out = []
+    mode = 'ARG'
+    for a in r.args:
+        if isinstance(a, Str):
+            mode = {'OPT': 'OPTIONAL'}.get(a.s, a.s)
+            continue
+        if mode == 'AUX' or mode == 'EXTRA':
+            break
+        if isinstance(a, List):
+            out.append((str(a[0]), mode, a[1]))
+        else:
+            out.append((str(a), mode, None))
+    return out
+
+
+def read_freq(path):
+    """The abbreviations in a ZILCH FREQ file (zork1freq.xzap): its
+    .FSTR strings, in order; "" in one is a quotation mark."""
+    with open(path, encoding='latin-1') as f:
+        text = f.read()
+    out = [m.group(1).replace('""', '"')
+           for m in re.finditer(r'\.FSTR\s+FSTR\?\d+,"((?:""|[^"])*)"', text)]
+    if not out or len(out) > 96:
+        raise ZilError('%s: %d abbreviations (V3 has 96)' % (path, len(out)))
+    return out
+
+
+def main(argv):
+    release, serial = 1, '000000'
+    order = None
+    freq = None
+    args = []
+    i = 1
+    while i < len(argv):
+        if argv[i] == '--release':
+            release = int(argv[i + 1])
+            i += 2
+        elif argv[i] == '--serial':
+            serial = argv[i + 1]
+            i += 2
+        elif argv[i] == '--order':
+            order = argv[i + 1]
+            i += 2
+        elif argv[i] == '--abbreviations':
+            freq = argv[i + 1]
+            i += 2
+        else:
+            args.append(argv[i])
+            i += 1
+    if len(args) != 2:
+        sys.stderr.write('usage: zil2inf [--release N] [--serial YYMMDD] [--order FILE]\n'
+                         '               [--abbreviations FREQ.xzap] MAIN.zil OUT.inf\n')
+        return 2
+    try:
+        g = Game(args[0])
+        g.load()
+        text = Translator(g, release, serial, order,
+                          read_freq(freq) if freq else ()).run()
+    except ZilError as e:
+        sys.stderr.write('zil2inf: %s\n' % e)
+        return 1
+    with open(args[1], 'w') as f:
+        f.write(text)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

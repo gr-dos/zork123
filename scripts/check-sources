@@ -1,0 +1,35 @@
+#!/bin/sh
+#
+# Check a tree of ZIL sources (default reference/zil) against
+# sources.lock: every file listed, with its size and SHA-256, and no other
+# file in a game's directory.
+#
+# usage: scripts/check-sources [DIR]
+
+set -eu
+
+dir=${1:-reference/zil}
+top=$(cd "$(dirname "$0")/.." && pwd)
+lock=$top/sources.lock
+[ -d "$dir" ] || { echo "check-sources: no $dir" >&2; exit 1; }
+
+listed=$(mktemp)
+trap 'rm -f "$listed"' EXIT
+grep -v '^#' "$lock" | while read -r game repo commit file size sha; do
+  [ -n "$game" ] || continue
+  f=$dir/$game/$file
+  echo "$game/$file" >> "$listed"
+  [ -f "$f" ] || { echo "check-sources: missing $f" >&2; exit 1; }
+  n=$(wc -c < "$f")
+  [ "$n" -eq "$size" ] || { echo "check-sources: $f is $n bytes, not $size" >&2; exit 1; }
+  echo "$sha  $f" | sha256sum -c --quiet || { echo "check-sources: $f is not the pinned file" >&2; exit 1; }
+done
+
+extra=$(cd "$dir" && find . -type f | sed 's|^\./||' | LC_ALL=C sort | LC_ALL=C comm -23 - "$(LC_ALL=C sort "$listed" > "$listed.s" && echo "$listed.s")")
+rm -f "$listed.s"
+if [ -n "$extra" ]; then
+  echo "check-sources: files not in sources.lock:" >&2
+  echo "$extra" >&2
+  exit 1
+fi
+echo "ok: $dir matches sources.lock ($(grep -vc '^#' "$lock") files)"

@@ -120,8 +120,24 @@ needs `dosbox-x`. See [tests/README.md](tests/README.md).
 | Determinism | each game twice, identical; transcript SHA-256s in `tests/transcripts.sha256` | the DOS transcripts are the host ones, byte for byte (after CR LF) |
 | Launchers | — | each run from `C:\GAMES`, and from the games root moved whole to `D:\X\PLAY` with no `C:\GAMES` left: its game's opening and QUIT, and back in the games root afterwards; run from `C:\`, its message and no game |
 
-CI runs `make`, `make test` and `make test-dos` on every pull request and
-push to `main`; its `test` job must pass before a pull request can merge.
+CI runs `make`, `make test`, `make test-dos` and `make test-m2` on every
+pull request and push to `main`; its `test` job must pass before a pull
+request can merge.
+
+## M2: the games compiled from their ZIL source
+
+Work in progress (gr-dos/zork123#2), not yet in the package: each game
+translated from Infocom's ZIL source to Inform 6 and compiled to a
+Version 3 story with the pinned Inform 6 alone. There is no Inform
+library, ZILF or .NET. See [m2/DESIGN.md](m2/DESIGN.md).
+
+    make m2         # build/m2/zork1.z3, zork2.z3, zork3.z3
+    make test-m2    # each port and its original, transcript against transcript
+
+`make m2` needs a C compiler, git, python3 and patch. Each port wins its
+walkthrough with the same transcript as its original, except the line
+that names its own release. It plays the same under z16 and under
+dfrotz (if installed), with the same seed.
 
 ## Releasing
 

@@ -1,0 +1,40 @@
+#!/bin/sh
+#
+# Download each ZIL source file in sources.lock again from its upstream
+# repository at the pinned commit, into DIR/GAME/ (default build/upstream/
+# zil), checking each against its pinned SHA-256. With --compare, also
+# check that they are byte for byte the committed copies in reference/zil.
+#
+# usage: scripts/fetch-zil [--compare] [DIR]
+#
+# ZORK123_UPSTREAM_MIRROR, if set, is a base URL (or file:// path) used
+# instead of https://raw.githubusercontent.com, with the same layout
+# (REPO/COMMIT/PATH).
+
+set -eu
+
+compare=0
+if [ "${1:-}" = --compare ]; then compare=1; shift; fi
+dir=${1:-build/upstream/zil}
+base=${ZORK123_UPSTREAM_MIRROR:-https://raw.githubusercontent.com}
+
+fetch() {   # URL SHA256 OUT
+  if echo "$2  $3" | sha256sum -c --status >/dev/null 2>&1; then return; fi
+  rm -f "$3" "$3.tmp"
+  curl -fsSL --retry 3 -o "$3.tmp" "$1"
+  echo "$2  $3.tmp" | sha256sum -c --quiet
+  mv "$3.tmp" "$3"
+}
+
+grep -v '^#' sources.lock | while read -r game repo commit file size sha; do
+  [ -n "$game" ] || continue
+  mkdir -p "$dir/$game"
+  fetch "$base/$repo/$commit/$file" "$sha" "$dir/$game/$file"
+  if [ $compare = 1 ]; then
+    cmp "$dir/$game/$file" "reference/zil/$game/$file"
+  fi
+done
+echo "fetched the ZIL sources of sources.lock into $dir"
+if [ $compare = 1 ]; then
+  echo "ok: reference/zil matches upstream"
+fi
