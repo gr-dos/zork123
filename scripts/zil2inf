@@ -914,7 +914,9 @@ def listed(values, byte=False):
     for v in vs:
         if v.startswith('-') or v.startswith('(-'):
             raise ZilError('array value %s' % v)
-    return '[ %s ]' % ' '.join(vs) if vs else '0'
+    if not vs:
+        raise ZilError('an empty table: an Inform 6 array has at least one entry')
+    return '[ %s ]' % ' '.join(vs)
 
 
 def fold(x):
@@ -2054,9 +2056,14 @@ class Translator:
         vs = gen.vals(args)
         # optional arguments that were not given get their defaults: a V3
         # routine's header held them, an Inform routine's locals start at 0
+        # (in order: one with default 0 keeps the place of a later one)
         for pn, kind, init in params[len(args):]:
-            if kind == 'OPTIONAL' and init is not None and not is_false(init) and init != 0:
+            if kind != 'OPTIONAL':
+                break
+            if init is not None and not is_false(init) and init != 0:
                 vs.append(gen.val(init))
+            else:
+                vs.append('0')
         while vs and len(vs) > len(args) and vs[-1] == '0':
             vs.pop()
         if len(vs) > 3:
@@ -2110,9 +2117,7 @@ class Translator:
                         bs += [str(n >> 8), str(n & 255)]
                 line = 'Array %s %s-> %s;' % (name, kind, listed(bs, True))
         else:
-            line = 'Array %s %s--> %s;' % (name, kind, listed(v for k, v in items))
-            if not items:
-                line = 'Array %s %s--> 0;' % (name, kind)
+            line = 'Array %s %s--> %s;' % (name, kind, listed([v for k, v in items]))
         (self.late_arrays if late else self.arrays).append(line)
         return name
 
@@ -2400,7 +2405,7 @@ class Translator:
             raise ZilError('the order file does not number the flags %s' % sorted(set(g.flags) ^ set(num)))
         byn = {a: f for f, a in num.items()}
         self.out.append('! ---- flags (%d of 32), numbered as in the original' % len(g.flags))
-        for a in range(max(byn) + 1):
+        for a in range(max(byn, default=-1) + 1):
             if a in byn:
                 self.out.append('Attribute %s;' % self.claim(ident(byn[a]), 'flag ' + byn[a]))
             else:
@@ -2626,7 +2631,7 @@ class Translator:
                 tree += [ident(ob.name), ident(ob.parent)]
         self.late_arrays.append('')
         self.late_arrays.append('! ---- the object tree: (object, parent) in definition order')
-        self.late_arrays.append('Array TREE_DATA static --> %d %s;' % (len(tree) // 2, ' '.join(tree)))
+        self.late_arrays.append('Array TREE_DATA static --> %s;' % listed([str(len(tree) // 2)] + tree))
 
     def object_def(self, ob):
         g = self.g
@@ -2823,10 +2828,10 @@ class Translator:
             n = 'ST_' + ident(t.upper())
             a.append('Array %s static -> %s;' % (n, listed(bs, True)))
             vt.append(n)
-        a.append('Array VERBS static --> %s;' % ' '.join(vt))
-        a.append('Array ACTIONS static --> %s;' % ' '.join(ident(g.action_rtn[x]) for x in g.actions))
-        a.append('Array PREACTIONS static --> %s;' % ' '.join(
-            ident(g.preaction[x]) if g.preaction[x] else '0' for x in g.actions))
+        a.append('Array VERBS static --> %s;' % listed(vt))
+        a.append('Array ACTIONS static --> %s;' % listed([ident(g.action_rtn[x]) for x in g.actions]))
+        a.append('Array PREACTIONS static --> %s;' % listed([
+            ident(g.preaction[x]) if g.preaction[x] else '0' for x in g.actions]))
         canon = []
         for t in g.preps:
             if g.word(t).synonym_of is None and zkey(t) not in [zkey(c) for c in canon]:
@@ -2834,7 +2839,7 @@ class Translator:
         pt = []
         for t in reversed(canon):
             pt += [dict_word(t), self.wordconst[('PR', zkey(t))]]
-        a.append('Array PREPOSITIONS static --> %d %s;' % (len(canon), ' '.join(pt)))
+        a.append('Array PREPOSITIONS static --> %s;' % listed([str(len(canon))] + pt))
         # dictionary data: the 3 bytes ZILCH put after each word's text
         a.append('')
         a.append('! ---- word data (WORD_DATA): ZILCH kept a part-of-speech byte and')
@@ -2850,10 +2855,10 @@ class Translator:
             ps, v1, v2 = d
             items.append('%s %d %s %s' % (dict_word(t), ps, v1, v2))
             nw += 1
-        a.append('Array WORD_DATA static --> %d' % nw)
+        a.append('Array WORD_DATA static --> [ %d' % nw)
         for it in items:
             a.append('    ' + it)
-        a.append(';')
+        a.append('];')
 
     def prep_num(self, t):
         if t is None:
@@ -2863,8 +2868,9 @@ class Translator:
     def runtime(self):
         """Support routines: the Z-machine operations Inform 6 has no
         statement for, and what reads the word data."""
-        extra = ''.join(' || p == %s' % self.prop_name(pn) for pn in self.exit_props())
-        return RUNTIME.replace(' || p == PQGLOBAL)', ' || p == PQGLOBAL%s)' % extra).strip('\n').split('\n')
+        held = [pn for pn in ('ADJECTIVE', 'GLOBAL') if pn in self.g.props] + self.exit_props()
+        extra = ''.join(' || p == %s' % self.prop_name(pn) for pn in held)
+        return RUNTIME.replace(' || p == PQADJECTIVE || p == PQGLOBAL)', '%s)' % extra).strip('\n').split('\n')
 
     def exit_props(self):
         """Properties not directions that some object gives an exit (TO or

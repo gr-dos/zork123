@@ -1,0 +1,29 @@
+# Zork II: save, change the game, restore, restart, restore again
+# seed: 1
+# saved: 3
+take all
+s
+s
+save
+a.sav
+s
+sw
+s
+light lamp
+inventory
+restore
+a.sav
+look
+inventory
+restart
+y
+inventory
+look
+restore
+a.sav
+examine lmap
+oops lamp
+again
+score
+quit
+y

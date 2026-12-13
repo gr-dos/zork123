@@ -10,13 +10,15 @@
 #
 # Run before every use (the Makefile does): a copy already in DIR is
 # checked again each time and restored if it is not the pinned one, and
-# the program is built again from it when its sources are newer.
+# the program is built again unless DIR/inform6.manifest shows it is the
+# one built from that source with this C compiler and options.
 #
 # usage: scripts/fetch-inform6 [DIR]          (default DIR: build/inform6)
 #
 # INFORM6_GIT_URL, if set, is fetched instead of the repository (a
 # mirror); it must have the pinned commit. CC and CFLAGS are the
-# compiler and its options (default: cc, -O2).
+# compiler and its options (default: cc, -O2); changing either builds
+# the program again.
 
 set -eu
 
@@ -46,11 +48,32 @@ fi
 grep -q "\"$version\"\|$version" "$src/header.h"
 
 # the program, built from every C file of the source (Inform 6 has no
-# other build step); again when any of them is newer
+# other build step). DIR/inform6.manifest records what it was built from
+# and with (the commit, the C compiler, its version and options) and its
+# SHA-256: it is built again when any of that differs from this run's,
+# when the program is not the one recorded, or when a source is newer.
 prog=$dir/inform6
-if [ ! -x "$prog" ] || [ -n "$(find "$src" -maxdepth 1 -name '*.[ch]' -newer "$prog")" ]; then
-  ${CC:-cc} ${CFLAGS:--O2} -o "$prog.tmp" "$src"/*.c
+manifest=$dir/inform6.manifest
+cc=${CC:-cc}
+cflags=${CFLAGS:--O2}
+ccversion=$($cc --version 2>/dev/null | head -1)
+[ -n "$ccversion" ] || { echo "fetch-inform6: no C compiler $cc" >&2; exit 1; }
+config=$(printf 'commit %s\ncc %s\ncc-version %s\ncflags %s\n' "$commit" "$cc" "$ccversion" "$cflags")
+sha() { sha256sum "$1" | cut -d' ' -f1; }
+why=
+if [ ! -f "$prog" ] || [ ! -f "$manifest" ]; then why="not built"
+elif [ "$(grep -v '^sha256 ' "$manifest")" != "$config" ]; then why="built from or with something else"
+elif [ "$(sed -n 's/^sha256 //p' "$manifest")" != "$(sha "$prog")" ]; then why="not the program built"
+elif [ -n "$(find "$src" -maxdepth 1 -name '*.[ch]' -newer "$prog")" ]; then why="older than its source"
+fi
+if [ -n "$why" ]; then
+  echo "fetch-inform6: building $prog ($why)" >&2
+  rm -f "$manifest"
+  # shellcheck disable=SC2086 # CFLAGS is a list of options
+  $cc $cflags -o "$prog.tmp" "$src"/*.c
   mv "$prog.tmp" "$prog"
+  { echo "$config"; echo "sha256 $(sha "$prog")"; } > "$manifest.tmp"
+  mv "$manifest.tmp" "$manifest"
 fi
 "$prog" -h 2>/dev/null | head -1 | grep -q "Inform $version" || {
   echo "fetch-inform6: $prog is not Inform $version" >&2

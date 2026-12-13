@@ -1,0 +1,28 @@
+# Zork III: save, change the game, restore, restart, restore again
+# seed: 2
+# saved: 3
+take lamp
+turn on lamp
+south
+save
+a.sav
+south
+south
+south
+turn off lamp
+drop lamp
+restore
+a.sav
+look
+inventory
+restart
+y
+inventory
+restore
+a.sav
+examine lmap
+oops lamp
+g
+score
+quit
+y

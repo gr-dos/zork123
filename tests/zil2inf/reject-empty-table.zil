@@ -1,0 +1,6 @@
+"An empty TABLE has no Inform 6 array."
+
+<VERSION ZIP>
+<INSERT-FILE "PRELUDE">
+<GLOBAL E <TABLE>>
+<ROUTINE GO () <PRINTN <GET ,E 0>> <QUIT>>

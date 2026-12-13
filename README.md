@@ -137,7 +137,10 @@ library, ZILF or .NET. See [m2/DESIGN.md](m2/DESIGN.md).
 `make m2` needs a C compiler, git, python3 and patch. Each port wins its
 walkthrough with the same transcript as its original, except the line
 that names its own release. It plays the same under z16 and under
-dfrotz (if installed), with the same seed.
+dfrotz (if installed; CI requires it), with the same seed, and saves,
+restores and restarts the same. `make test-m2` also runs the
+translator's fixtures, checks what an incremental build makes again,
+and builds the ports a second time to compare the bytes.
 
 ## Releasing
 

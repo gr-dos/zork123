@@ -179,15 +179,47 @@ differs.
 
 ## Verification
 
-`make test-m2` plays each walkthrough (`tests/walkthroughs`) with the
-original story and with the port:
+`make test-m2` plays each walkthrough (`tests/walkthroughs`) and each
+save session (`tests/saves`) with the original story and with the port,
+each run in an empty directory of its own:
 
 - **With the pinned z16:** each port must win its game with the
   maximum score, and its transcript must be the original's in every
   line except the one naming the release.
-- **With dfrotz, if installed:** the random numbers differ, so the
-  games take other turns (Zork I dies on the way). The two transcripts
-  must still be the same.
+- **With dfrotz:** the random numbers differ, so the games take other
+  turns (Zork I dies on the way). The two transcripts must still be the
+  same. CI requires dfrotz (`M2_REQUIRE_DFROTZ=1`); locally it is used
+  when installed.
+- **Save, restore and restart:** each session saves, changes the game,
+  restores, restarts and restores again (into the object tree and word
+  data the port sets up at the start), with a failed restore, OOPS and
+  AGAIN. Each save and restore must succeed, under both interpreters.
+- **A clean end:** under z16, exit status 0 and nothing on standard
+  error; under dfrotz, exit status 0 and nothing but its `EOT` at the end
+  of the input. Original and port alike.
+
+It also runs:
+
+- **Translator fixtures** (`tests/zil2inf`, `make test-zil2inf`): small
+  ZIL programs whose output is written by hand from ZIL's semantics.
+  They cover left-to-right evaluation with side effects, AND and OR
+  stopping early and giving their values, optional arguments (left out,
+  0, defaults of 0 before other defaults, expressions, APPLY), nested
+  REPEAT with RETURN and AGAIN, COND used for its value, and table
+  layouts. Others must be refused with zil2inf's own error: ASSIGNED?,
+  unknown routines, more than 3 arguments, an empty table, a 0 passed by
+  APPLY where a default would be taken, and more than 32 flags.
+- **The build** (`tests/m2-build.sh`, `make test-m2-build`), in a copy of
+  the tree. The cached compiler is built again when its program is not
+  the one `build/inform6/inform6.manifest` records, or the commit, C
+  compiler, its version or CFLAGS differ. A patch added, changed or
+  removed makes its game again, and only that one. M2_RELEASE or
+  SOURCE_DATE_EPOCH changed makes every game again, with the new
+  release or serial number. Make sees these through stamps whose
+  contents are the patch's SHA-256 and the release and serial number.
+- **Reproducibility** (`make test-m2-repro`): the ports made again in
+  another directory, with a compiler fetched and built there, must be
+  the same bytes.
 
 The ports have not yet been played under DOS (DOSBox-X), and they are
 not in the release ZIP.
