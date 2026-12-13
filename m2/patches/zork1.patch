@@ -1,0 +1,39 @@
+Zork I: the text of release 119 (reference/zork1.z3) where the pinned
+source differs from it. The source has two spaces after these sentences;
+the story the source was compiled into has one. Found by comparing every
+text of the original story with the port's (m2/DESIGN.md, "Source
+drift"); no other text differs.
+
+--- a/1actions.zil
++++ b/1actions.zil
+@@ -4065,8 +4065,8 @@
+ 	       <COND
+ 		(<NOT <L? ,DEATHS 2>>
+ 		 <TELL
+-"You clearly are a suicidal maniac.  We don't allow psychotics in the
+-cave, since they may harm other adventurers.  Your remains will be
++"You clearly are a suicidal maniac. We don't allow psychotics in the
++cave, since they may harm other adventurers. Your remains will be
+ installed in the Land of the Living Dead, where your fellow
+ adventurers may gloat over them." CR>
+ 		 <FINISH>)
+@@ -4077,8 +4077,8 @@
+ 			<TELL
+ "As you take your last breath, you feel relieved of your burdens. The
+ feeling passes as you find yourself before the gates of Hell, where
+-the spirits jeer at you and deny you entry.  Your senses are
+-disturbed.  The objects in the dungeon appear indistinct, bleached of
++the spirits jeer at you and deny you entry. Your senses are
++disturbed. The objects in the dungeon appear indistinct, bleached of
+ color, even unreal." CR CR>
+ 			<SETG DEAD T>
+ 			<SETG TROLL-FLAG T>
+@@ -4089,7 +4089,7 @@
+ 		       (T
+ 			<TELL
+ "Now, let's take a look here...
+-Well, you probably deserve another chance.  I can't quite fix you
++Well, you probably deserve another chance. I can't quite fix you
+ up completely, but you can't have everything." CR CR>
+ 			<GOTO ,FOREST-1>)>
+ 		 <FCLEAR ,TRAP-DOOR ,TOUCHBIT>

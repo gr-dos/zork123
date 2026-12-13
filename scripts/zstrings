@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+#
+# zstrings: every text a V3 story file can print, one per line (a new line
+# in a text is written |): object names, the strings in its
+# routines (print, print_ret) and its high strings. For comparing an M2
+# port's texts with its original's (m2/DESIGN.md, "Source drift"):
+#
+#   export LC_ALL=C
+#   scripts/zstrings reference/zork1.z3 | sort > orig.txt
+#   scripts/zstrings build/m2/zork1.z3 | sort > port.txt
+#   comm -23 orig.txt port.txt          # texts only the original has
+#
+# Routines are decoded one after another (ZILCH and Inform both lay them
+# out contiguously, each at an even address) from the lowest one the
+# start routine calls; the high strings follow the last. This reads what
+# it finds there as text, so a few lines may be data read as text (two
+# in zork1.z3), and a port has the strings of Inform's run-time error
+# messages besides its game's.
+#
+# usage: scripts/zstrings STORY.z3
+#
+# Copyright (c) 2026 Graham Ollis. MIT license (LICENSE).
+import sys
+
+A0 = 'abcdefghijklmnopqrstuvwxyz'
+A1 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+A2 = '\n0123456789.,!?_#\'"/\\-:()'
+
+# V3 opcodes: S stores, B branches, T text follows, R returns, J jumps
+OP2 = {1: 'B', 2: 'B', 3: 'B', 4: 'B', 5: 'B', 6: 'B', 7: 'B', 8: 'S', 9: 'S', 10: 'B',
+       11: '', 12: '', 13: '', 14: '', 15: 'S', 16: 'S', 17: 'S', 18: 'S', 19: 'S',
+       20: 'S', 21: 'S', 22: 'S', 23: 'S', 24: 'S'}
+OP1 = {0: 'B', 1: 'SB', 2: 'SB', 3: 'S', 4: 'S', 5: '', 6: '', 7: '', 9: '', 10: '',
+       11: 'R', 12: 'J', 13: '', 14: 'S', 15: 'S'}
+OP0 = {0: 'R', 1: 'R', 2: 'T', 3: 'TR', 4: '', 5: 'B', 6: 'B', 7: 'R', 8: 'R', 9: '',
+       10: 'R', 11: '', 12: '', 13: 'B'}
+OPV = {0: 'S', 1: '', 2: '', 3: '', 4: '', 5: '', 6: '', 7: 'S', 8: '', 9: '', 10: '',
+       11: '', 19: '', 20: '', 21: ''}
+
+
+class Story:
+    def __init__(self, path):
+        self.d = open(path, 'rb').read()
+        self.abbr = self.w(0x18)
+        self.high = self.w(0x04)
+
+    def w(self, a):
+        return self.d[a] << 8 | self.d[a + 1]
+
+    def text(self, a, depth=0):
+        """(text, address after it)"""
+        zc = []
+        while True:
+            x = self.w(a)
+            a += 2
+            zc += [(x >> 10) & 31, (x >> 5) & 31, x & 31]
+            if x & 0x8000:
+                break
+        out = []
+        alpha = 0
+        i = 0
+        while i < len(zc):
+            c = zc[i]
+            i += 1
+            if c == 0:
+                out.append(' ')
+            elif c in (1, 2, 3):
+                if i < len(zc) and depth == 0:
+                    out.append(self.text(2 * self.w(self.abbr + 2 * (32 * (c - 1) + zc[i])), 1)[0])
+                i += 1
+            elif c in (4, 5):
+                alpha = c - 3
+                continue
+            elif alpha == 2 and c == 6:
+                if i + 1 < len(zc):
+                    out.append(chr(zc[i] << 5 | zc[i + 1]))
+                i += 2
+            else:
+                out.append((A0, A1, A2)[alpha][c - 6] if alpha != 2 else A2[c - 7])
+            alpha = 0
+        return ''.join(out), a
+
+    def routine(self, r):
+        """(inline texts, print_paddr addresses, called addresses, end)"""
+        d = self.d
+        n = d[r]
+        if n > 15:
+            raise ValueError('no routine at %x' % r)
+        pc = r + 1 + 2 * n
+        reach = pc
+        inline, paddrs, calls = [], set(), set()
+        while True:
+            op = d[pc]
+            pc += 1
+            types = []
+            if op < 0x80:
+                kind, num = 2, op & 31
+                types = [2 if op & 0x40 else 1, 2 if op & 0x20 else 1]
+            elif op < 0xb0:
+                kind, num = 1, op & 15
+                types = [(op >> 4) & 3]
+            elif op < 0xc0:
+                kind, num = 0, op & 15
+            else:
+                kind = 2 if op < 0xe0 else 3
+                num = op & 31
+                tb = d[pc]
+                pc += 1
+                for s in (6, 4, 2, 0):
+                    t = (tb >> s) & 3
+                    if t == 3:
+                        break
+                    types.append(t)
+            ops = []
+            for t in types:
+                if t == 0:
+                    ops.append(('c', self.w(pc)))
+                    pc += 2
+                elif t == 1:
+                    ops.append(('c', d[pc]))
+                    pc += 1
+                else:
+                    ops.append(('v', d[pc]))
+                    pc += 1
+            info = {0: OP0, 1: OP1, 2: OP2, 3: OPV}[kind].get(num)
+            if info is None:
+                raise ValueError('routine %x: opcode %x at %x' % (r, op, pc))
+            if kind == 3 and num == 0 and ops and ops[0][0] == 'c' and ops[0][1]:
+                calls.add(2 * ops[0][1])
+            if kind == 1 and num == 13 and ops[0][0] == 'c':
+                paddrs.add(2 * ops[0][1])
+            if 'T' in info:
+                t, pc = self.text(pc)
+                inline.append(t)
+            if 'S' in info:
+                pc += 1
+            ends = 'R' in info
+            if 'B' in info:
+                b = d[pc]
+                pc += 1
+                if b & 0x40:
+                    off = b & 0x3f
+                else:
+                    off = ((b & 0x3f) << 8) | d[pc]
+                    pc += 1
+                    if off & 0x2000:
+                        off -= 0x4000
+                if off > 1:
+                    reach = max(reach, pc + off - 2)
+            if 'J' in info:
+                off = ops[0][1]
+                if off & 0x8000:
+                    off -= 0x10000
+                reach = max(reach, pc + off - 2)
+                ends = True
+            if ends and pc > reach:
+                # dead code may follow (ZILCH put a jump after QUIT): the
+                # routine ends where a routine header can start
+                q = pc + pc % 2
+                if q >= len(d) or (d[q] <= 15 and (pc % 2 == 0 or d[pc] == 0)):
+                    return inline, paddrs, calls, pc
+
+    def objects(self):
+        """(short names, string addresses in 2-byte properties)"""
+        names, paddrs = [], set()
+        t = self.w(0x0a) + 31 * 2
+        first_props = None
+        i = 0
+        while first_props is None or t + 9 * i < first_props:
+            p = self.w(t + 9 * i + 7)
+            first_props = p if first_props is None else min(first_props, p)
+            if self.d[p]:
+                names.append(self.text(p + 1)[0])
+            a = p + 1 + 2 * self.d[p]
+            while self.d[a]:
+                size = (self.d[a] >> 5) + 1
+                if size == 2:
+                    paddrs.add(2 * self.w(a + 1))
+                a += 1 + size
+            i += 1
+        return names, paddrs
+
+
+def main():
+    st = Story(sys.argv[1])
+    # the first routine: the lowest one the start routine reaches
+    todo, seen = [st.w(0x06) - 1], set()
+    while todo:
+        r = todo.pop()
+        if r in seen:
+            continue
+        seen.add(r)
+        todo += list(st.routine(r)[2])
+    names, props = st.objects()
+    texts = set(names)
+    paddrs = set()
+    r = min(seen)
+    count = 0
+    while True:
+        if r % 2:
+            r += 1
+        try:
+            inline, p, calls, end = st.routine(r)
+        except (ValueError, IndexError):
+            break
+        texts |= set(inline)
+        paddrs |= p
+        count += 1
+        r = end
+        # stop where the strings start (print_paddr only prints strings)
+        if r + (r % 2) in paddrs:
+            break
+    strings = [a for a in paddrs | props if a >= r]
+    a = min(strings) if strings else len(st.d)
+    while a < len(st.d) - 1:
+        try:
+            t, a = st.text(a)
+        except IndexError:
+            break
+        texts.add(t)
+    sys.stderr.write('%s: %d routines, strings from %x\n' % (sys.argv[1], count, min(strings)))
+    for t in texts:
+        sys.stdout.buffer.write(t.replace('\n', '|').encode('latin-1', 'replace') + b'\n')
+
+
+main()

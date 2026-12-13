@@ -1,0 +1,29 @@
+Zork III: the text of release 25 (reference/zork3.z3) where the pinned
+source differs from it: two words the source corrects, after release 25
+was compiled (the repository's .zap files, ZILCH's output for release 25,
+have the release's text). Found by comparing every text of the original
+story with the port's (m2/DESIGN.md, "Source drift"); no other text
+differs.
+
+--- a/3actions.zil
++++ b/3actions.zil
+@@ -2535,7 +2535,7 @@
+ "Directly in front of you is a large golden machine, which has a seat with a
+ console in front. On the console is a single button and a dial connected to
+ a three-digit display which reads " N ,TM-YEAR
+-". The machine is surprisingly shiny and shows few signs of age." CR>)
++". The machine is suprisingly shiny and shows few signs of age." CR>)
+ 	       (<==? .RARG ,M-BEG>
+ 		<COND (<VERB? MOVE>
+ 		       <TELL
+--- a/gverbs.zil
++++ b/gverbs.zil
+@@ -1268,7 +1268,7 @@
+ 					     '<FSET? ,HERE ,NONLANDBIT>)
+ 					    (ELSE
+ 					     '<NOT <FSET? ,HERE ,RLANDBIT>>)>
+-		                     <TELL "out and disappears">)
++		                     <TELL "out and disappear">)
+ 	                            (T
+ 		                     <TELL "to the ground">)>
+ 	                      <TELL "." CR>)

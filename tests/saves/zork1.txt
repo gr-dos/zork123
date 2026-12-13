@@ -1,0 +1,44 @@
+# Zork I: save, change the game, restore, restart, restore again
+# seed: 1
+# saved: 5
+open mailbox
+take leaflet
+n
+n
+u
+take egg
+save
+a.sav
+d
+s
+e
+open window
+w
+open sack
+take all
+inventory
+restore
+a.sav
+look
+inventory
+d
+restart
+y
+look
+inventory
+restore
+a.sav
+inventory
+examine eg
+oops egg
+g
+score
+restore
+missing.sav
+save
+b.sav
+restore
+b.sav
+inventory
+quit
+y

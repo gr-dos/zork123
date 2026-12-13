@@ -23,6 +23,23 @@ as the Zork fixtures of z16's tests (`scripts/fetch-fixtures` in
 licences" in its `tests/README.md`), so the games z16 is tested with
 and the games this package ships are one set of bytes.
 
+## ZIL sources (M2)
+
+The M2 ports (`make m2`, [m2/DESIGN.md](m2/DESIGN.md)) are translated
+from the games' ZIL source in the same repositories, at the same
+commits. `reference/zil/zorkN` holds the files a build reads, byte for
+byte, with each repository's `LICENSE` and `README.md`.
+[`sources.lock`](sources.lock) lists each file with its SHA-256, and
+`make check-upstream` downloads them again and compares them. The
+build patches the copy it translates where the source's text differs
+from the released story's (`m2/patches`). The ports are compiled with
+Inform 6.44 ([DavidKinder/Inform6](https://github.com/DavidKinder/Inform6),
+Artistic License 2.0, commit `973a81bebcbd613578b1cc6a1b23a009fe06abd8`).
+`scripts/fetch-inform6` fetches it by commit and builds it. It is used
+as a compiler only. A port holds the translated game and the few
+support routines Inform adds to every story it compiles (its veneer),
+none of the Inform library.
+
 ## History of the files upstream
 
 | Game | Story last changed | License added |

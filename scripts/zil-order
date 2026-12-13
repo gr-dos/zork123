@@ -1,0 +1,380 @@
+#!/usr/bin/env python3
+#
+# zil-order: the order of the objects and flags in an original story, by
+# their ZIL names, for zil2inf --order.
+#
+# usage: scripts/zil-order MAIN.zil STORY.z3 > ORDER
+#
+# ZILCH numbered objects (and flags) in the order of its atom table, which
+# the source alone does not give. Object numbers show through in a few
+# places (a direction's property number compared with an object, as in
+# PERFORM's test for IT), so the port numbers its objects as the original
+# did, after Inform's 4 class objects. This reads the original story file
+# and matches each of its objects with an OBJECT or ROOM of the source:
+# by short name, vocabulary and its flags (each counted by how many
+# objects start with it), refined by location and exits until the
+# objects are told apart, and then by the order of their routines.
+# Objects that are still alike have the same definition, so either
+# order plays the same; they are listed in "# alike" lines. Then each
+# attribute is matched with the flag the same objects start with: a
+# syntax's FIND flag with the attribute the original's syntax table
+# names, and flags that start on the same objects numbered from the
+# highest, as ZILCH did. It fails if an object or a flag cannot be
+# matched.
+#
+# Copyright (c) 2026 Graham Ollis. MIT license (LICENSE).
+
+import importlib.machinery
+import importlib.util
+import os
+import sys
+
+
+def load_zil2inf():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'zil2inf')
+    loader = importlib.machinery.SourceFileLoader('zil2inf', path)
+    spec = importlib.util.spec_from_loader('zil2inf', loader)
+    m = importlib.util.module_from_spec(spec)
+    loader.exec_module(m)
+    return m
+
+
+A2 = " \n0123456789.,!?_#'\"/\\-:()"
+
+
+class Story:
+    def __init__(self, path):
+        with open(path, 'rb') as f:
+            self.d = f.read()
+        if self.d[0] != 3:
+            raise SystemExit('%s: not a V3 story' % path)
+        self.abbr = self.w(0x18)
+        self.read_dictionary()
+        self.read_objects()
+
+    def w(self, a):
+        return self.d[a] << 8 | self.d[a + 1]
+
+    def zchars(self, a, nwords=None):
+        zc = []
+        n = 0
+        while True:
+            x = self.w(a)
+            a += 2
+            n += 1
+            zc += [(x >> 10) & 31, (x >> 5) & 31, x & 31]
+            if x & 0x8000 or (nwords and n == nwords):
+                return zc
+
+    def text(self, zc):
+        s = []
+        alph = 0
+        i = 0
+        while i < len(zc):
+            c = zc[i]
+            i += 1
+            if c == 0:
+                s.append(' ')
+            elif c in (1, 2, 3):
+                if i < len(zc):
+                    n = zc[i]
+                    i += 1
+                    s.append(self.text(self.zchars(2 * self.w(self.abbr + 2 * (32 * (c - 1) + n)))))
+            elif c in (4, 5):
+                alph = c - 3
+                continue
+            elif alph == 2 and c == 6:
+                if i + 1 < len(zc):
+                    s.append(chr(zc[i] << 5 | zc[i + 1]))
+                i += 2
+            elif alph == 2 and c == 7:
+                s.append('\n')
+            elif alph == 2:
+                s.append(A2[c - 6])
+            elif alph == 1:
+                s.append(chr(ord('A') + c - 6))
+            else:
+                s.append(chr(ord('a') + c - 6))
+            alph = 0
+        return ''.join(s)
+
+    def read_dictionary(self):
+        d = self.w(0x08)
+        d += 1 + self.d[d]
+        elen = self.d[d]
+        n = self.w(d + 1)
+        base = d + 3
+        self.words = {}
+        for i in range(n):
+            a = base + i * elen
+            self.words[a] = self.text(self.zchars(a, 2)).rstrip(' ')
+
+    def read_objects(self):
+        ot = self.w(0x0a)
+        base = ot + 31 * 2
+        first_props = self.w(base + 7)
+        n = (first_props - base) // 9
+        self.objects = {}
+        for i in range(1, n + 1):
+            e = base + 9 * (i - 1)
+            attrs = {b for b in range(32) if self.d[e + b // 8] & (0x80 >> (b % 8))}
+            pt = self.w(e + 7)
+            name = self.text(self.zchars(pt + 1)) if self.d[pt] else ''
+            p = pt + 1 + 2 * self.d[pt]
+            props = {}
+            while self.d[p]:
+                sb = self.d[p]
+                num, ln = sb & 31, (sb >> 5) + 1
+                props[num] = self.d[p + 1:p + 1 + ln]
+                p += 1 + ln
+            self.objects[i] = {'parent': self.d[e + 4], 'attrs': attrs, 'name': name,
+                               'props': props}
+
+
+def find_flags(z, g, st):
+    """The attribute of each FIND flag, from the original's syntax tables:
+    VERBS-->(255 - ACT?verb) is a verb's syntaxes, latest first: a count,
+    then 8 bytes each, the FIND flags at offsets 3 and 4."""
+    entries = {}
+    for verb, e, where in g.syntaxes:
+        w = g.word(verb)
+        entries.setdefault(w.synonym_of or verb, []).append(e)
+    bytext = {t: a for a, t in st.words.items()}
+    acts = {}
+    for verb in entries:
+        a = bytext.get(z.zkey(verb))
+        if a is None:
+            raise SystemExit('verb %s is not in the story\'s dictionary' % verb)
+        ps = st.d[a + 4]
+        if not ps & 64:
+            raise SystemExit('%s is not a verb in the story' % verb)
+        acts[verb] = st.d[a + 5] if ps & 3 == 1 else st.d[a + 6]
+    found = []
+    for t in range(0x40, len(st.d) - 512):     # ZILCH did not align tables
+        for verb, act in acts.items():
+            p = st.w(t + 2 * (255 - act))
+            if p >= len(st.d) or st.d[p] != len(entries[verb]):
+                break
+        else:
+            found.append(t)
+    if len(found) != 1:
+        raise SystemExit('cannot find the VERBS table (%d candidates)' % len(found))
+    out = {}
+    for verb, es in entries.items():
+        p = st.w(found[0] + 2 * (255 - acts[verb]))
+        for k, e in enumerate(reversed(es)):
+            b = st.d[p + 1 + 8 * k:p + 9 + 8 * k]
+            for f, byte in ((e[3], b[3]), (e[4], b[4])):
+                if f is None:
+                    continue
+                if out.get(f, byte) != byte:
+                    raise SystemExit('FIND %s is attribute %d and %d' % (f, out[f], byte))
+                out[f] = byte
+    return out
+
+
+def main(argv):
+    if len(argv) != 3:
+        sys.stderr.write('usage: zil-order MAIN.zil STORY.z3\n')
+        return 2
+    z = load_zil2inf()
+    g = z.Game(argv[1])
+    g.load()
+    st = Story(argv[2])
+    S = st.objects
+    if len(S) != len(g.objects):
+        raise SystemExit('the story has %d objects, the source %d' % (len(S), len(g.objects)))
+
+    # the source's objects: short name, parent, words, exits
+    src = {}
+    for o in g.objects:
+        syn = []
+        exits = {}
+        for pn, vals in o.plist:
+            if pn == 'SYNONYM':
+                syn = [z.zkey(g.wtext(v)) for v in vals]
+            elif pn in g.directions and len(vals) >= 2 and str(vals[0]) == 'TO':
+                exits[pn] = str(vals[1])
+        src[o.name] = {'desc': o.desc, 'parent': o.parent, 'syn': tuple(sorted(syn)),
+                       'exits': exits, 'flags': set(o.flags)}
+
+    # the story's: which property holds the synonyms (words, all in the
+    # dictionary), and the directions (ZILCH gave them the highest numbers)
+    ndir = len(g.directions)
+    dirnum = {d: 31 - i for i, d in enumerate(g.directions)}
+
+    def words_of(data):
+        if len(data) % 2:
+            return None
+        ws = [data[i] << 8 | data[i + 1] for i in range(0, len(data), 2)]
+        if all(w in st.words for w in ws):
+            return tuple(sorted(st.words[w] for w in ws))
+        return None
+    best, synprop = -1, None
+    allsyn = {v['syn'] for v in src.values() if v['syn']}
+    for p in range(1, 32 - ndir):
+        hits = sum(1 for o in S.values() if p in o['props'] and words_of(o['props'][p]) in allsyn)
+        if hits > best:
+            best, synprop = hits, p
+    bin_ = {}
+    for i, o in S.items():
+        syn = words_of(o['props'][synprop]) if synprop in o['props'] else None
+        exits = {}
+        for d, num in dirnum.items():
+            data = o['props'].get(num)
+            # UEXIT, CEXIT and DEXIT start with the room
+            if data is not None and len(data) in (1, 4, 5):
+                exits[d] = data[0]
+        bin_[i] = {'desc': o['name'], 'parent': o['parent'], 'syn': syn or (),
+                   'exits': exits, 'attrs': o['attrs']}
+
+    # refine labels until they stop splitting classes
+    # an object's flags, each told by how many objects start with it: this
+    # does not depend on how the flags are numbered
+    fcount, acount = {}, {}
+    for v in src.values():
+        for f in v['flags']:
+            fcount[f] = fcount.get(f, 0) + 1
+    for v in bin_.values():
+        for a in v['attrs']:
+            acount[a] = acount.get(a, 0) + 1
+
+    def initial(v, which):
+        if which == 's':
+            fl = tuple(sorted(fcount[f] for f in v['flags']))
+        else:
+            fl = tuple(sorted(acount[a] for a in v['attrs']))
+        return (v['desc'], v['syn'], fl)
+    ls = {n: initial(v, 's') for n, v in src.items()}
+    lb = {i: initial(v, 'b') for i, v in bin_.items()}
+    for _ in range(50):
+        ns = {}
+        for n, v in src.items():
+            ns[n] = (ls[n], ls.get(v['parent']) if v['parent'] else None,
+                     tuple(sorted((d, ls[t]) for d, t in v['exits'].items() if t in ls)))
+        nb = {}
+        for i, v in bin_.items():
+            nb[i] = (lb[i], lb.get(v['parent']) if v['parent'] else None,
+                     tuple(sorted((d, lb[t]) for d, t in v['exits'].items() if t in lb)))
+        if len(set(ns.values())) == len(set(ls.values())) and \
+                len(set(nb.values())) == len(set(lb.values())):
+            break
+        ls, lb = ns, nb
+    classes_s, classes_b = {}, {}
+    for n in g.objnames:
+        classes_s.setdefault(ls[n], []).append(n)
+    for i in sorted(bin_):
+        classes_b.setdefault(lb[i], []).append(i)
+    if set(classes_s) != set(classes_b):
+        bad = set(classes_s) ^ set(classes_b)
+        raise SystemExit('cannot match %d objects, such as %s' % (
+            len(bad), [classes_s.get(k, classes_b.get(k)) for k in list(bad)[:5]]))
+    # objects still alike may differ in their routines: ZILCH put routines
+    # in the story in the order of the source
+    def routines_src(n):
+        out = []
+        for pn, vals in g.objects[g.objnames[n]].plist:
+            for v in vals:
+                if isinstance(v, z.Atom) and str(v) in g.routinenames:
+                    out.append(g.routinenames[str(v)])
+        return tuple(sorted(out))
+
+    def routines_bin(i):
+        out = []
+        for p, data in S[i]['props'].items():
+            if len(data) == 2:
+                a = 2 * (data[0] << 8 | data[1])
+                if st.w(0x04) <= a < len(st.d) and st.d[a] <= 15:
+                    out.append(a)
+        return tuple(sorted(out))
+
+    number = {}
+    alike = []
+    for k, names in classes_s.items():
+        nums = classes_b[k]
+        if len(names) != len(nums):
+            raise SystemExit('%s: %d in the source, %d in the story' % (names, len(names), len(nums)))
+        if len(names) > 1:
+            ks = [routines_src(n) for n in names]
+            kb = [routines_bin(i) for i in nums]
+            if len(set(ks)) == len(names) and len(set(kb)) == len(nums) and \
+                    all(len(a) == len(b) for a, b in zip(sorted(ks), sorted(kb))):
+                names = sorted(names, key=routines_src)
+                nums = sorted(nums, key=routines_bin)
+            else:
+                alike.append(names)
+        for n, i in zip(names, nums):
+            number[n] = i
+
+    # flags: the attribute that exactly the same objects start with
+    holders = {}
+    for f in g.flags:
+        holders[f] = frozenset(n for n, v in src.items() if f in v['flags'])
+    attr_holders = {}
+    for a in range(32):
+        attr_holders[a] = frozenset(n for n in src if a in bin_[number[n]]['attrs'])
+    # FIND flags, from the original's syntax tables: VERBS-->(255 - ACT)
+    # holds the syntaxes of a verb, latest first, 8 bytes each after a count
+    findnum = find_flags(z, g, st)
+
+    # Flags that the same objects start with cannot be told apart: they
+    # take those attributes in order. A flag's number matters only as a
+    # syntax's FIND (or GWIM) flag, where 0 means none: so attribute 0 must
+    # not be a guess for a FIND flag.
+    finds = {e[3] for v, e, w in g.syntaxes} | {e[4] for v, e, w in g.syntaxes}
+    flagnum = {}
+    flag_alike = []
+    groups = {}
+    for f in g.flags:
+        groups.setdefault(holders[f], []).append(f)
+    used = set(findnum.values())
+    for f, a in findnum.items():
+        flagnum[f] = a
+        if attr_holders[a] != holders[f]:
+            raise SystemExit("flag %s: attribute %d (its FIND) is on other objects: %s" % (f, a, sorted(set(map(str, attr_holders[a])) ^ set(map(str, holders[f])))))
+    for h, fs in groups.items():
+        fs = [f for f in fs if f not in findnum]
+        if not h or not fs:
+            continue
+        cands = [a for a in range(32) if attr_holders[a] == h and a not in used]
+        if len(cands) != len(fs):
+            near = min(range(32), key=lambda a: len(attr_holders[a] ^ h))
+            raise SystemExit('flags %s: %d attributes have their objects (nearest %d, which differs on %s)'
+                             % (fs, len(cands), near, sorted(attr_holders[near] ^ h)))
+        if len(fs) > 1:
+            flag_alike.append(fs)
+            if 0 in cands and finds & set(fs):
+                raise SystemExit('flags %s: which is attribute 0 is not certain' % fs)
+        # ZILCH numbered flags from 31 down, as it met them
+        for f, a in zip(fs, sorted(cands, reverse=True)):
+            flagnum[f] = a
+            used.add(a)
+    unset = [f for f in g.flags if f not in flagnum]
+    free = [a for a in range(32) if a not in used and not attr_holders[a]]
+    if unset and 0 in free[:len(unset)] and finds & set(unset):
+        raise SystemExit('flags %s: which is attribute 0 is not certain' % unset)
+
+    out = sys.stdout
+    out.write('# The objects and flags of %s in the order of %s:\n'
+              % (os.path.basename(argv[1]), os.path.basename(argv[2])))
+    out.write('# written by scripts/zil-order; read by scripts/zil2inf --order.\n')
+    for names in alike:
+        out.write('# alike (in definition order): %s\n' % ' '.join(names))
+    for fs in flag_alike:
+        out.write('# alike flags (numbered from the highest, as ZILCH did): %s\n' % ' '.join(fs))
+    if unset:
+        out.write('# no object starts with %s: numbered after the others\n' % ' '.join(unset))
+    for n in sorted(number, key=number.get):
+        out.write('object %d %s\n' % (number[n], n))
+    for f in g.flags:
+        if f in flagnum:
+            out.write('flag %d %s\n' % (flagnum[f], f))
+    for f, a in zip(unset, free):
+        out.write('flag %d %s\n' % (a, f))
+    if len(unset) > len(free):
+        raise SystemExit('no attribute left for %s' % unset[len(free):])
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))
