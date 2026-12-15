@@ -1,0 +1,49 @@
+#!/bin/sh
+#
+# Count the Z-machine instructions each original and its port execute
+# in their walkthroughs, and compare them (m2/PERFORMANCE.md).
+#
+# Builds, in OUT (default build/m2-profile): z16 from the pinned source
+# with z16-count.patch; each port compiled again with inform6 -k for its
+# routine names (the story must be the same bytes as build/m2's); then
+# plays each walkthrough with both stories and runs analyse.py.
+#
+# usage: m2/profile/run [OUT]      after make m2 and make z16-host
+
+set -eu
+
+out=${1:-build/m2-profile}
+here=m2/profile
+z16src=build/z16/src
+[ -f build/m2/zork1.z3 ] && [ -d "$z16src/src" ] ||
+    { echo "run make m2 and make z16-host first" >&2; exit 1; }
+
+rm -rf "$out"
+mkdir -p "$out"
+cp -R "$z16src/src" "$out/src"
+patch -s -p1 -d "$out" < "$here/z16-count.patch"
+cc -O2 -DZ16_HOST "-DVERSION=\"$(cat "$z16src/VERSION")\"" -o "$out/z16" \
+    "$out"/src/z16.c "$out"/src/mem.c "$out"/src/vm.c "$out"/src/obj.c \
+    "$out"/src/text.c "$out"/src/io.c "$out"/src/screen.c "$out"/src/save.c \
+    "$out"/src/os_host.c
+z16=$PWD/$out/z16
+
+for n in 1 2 3; do
+    g=zork$n
+    mkdir -p "$out/$g"
+    cp "build/m2/$g.inf" "$out/$g/"
+    (cd "$out/$g" && "$OLDPWD/build/inform6/inform6" -w -e -k "$g.inf" "$g.z3" > inform.log)
+    cmp -s "$out/$g/$g.z3" "build/m2/$g.z3" ||
+        { echo "$g: inform6 -k made other bytes than build/m2/$g.z3" >&2; exit 1; }
+    seed=$(sed -n 's/^# seed: *//p' "tests/walkthroughs/$g.txt")
+    for v in orig port; do
+        case $v in orig) story=$PWD/reference/$g.z3 ;; port) story=$PWD/build/m2/$g.z3 ;; esac
+        mkdir -p "$out/$g/play-$v"
+        grep -v '^#' "tests/walkthroughs/$g.txt" |
+            (cd "$out/$g/play-$v" && Z16_PROF=../$v.prof "$z16" -s "$seed" "$story" > transcript.txt)
+    done
+    echo "== $g"
+    python3 -I "$here/analyse.py" "reference/$g.z3" "$out/$g/orig.prof" \
+        "build/m2/$g.z3" "$out/$g/port.prof" "$out/$g/gameinfo.dbg"
+    echo
+done

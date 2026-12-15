@@ -1,0 +1,37 @@
+--- a/src/vm.c
++++ b/src/vm.c
+@@ -926,13 +926,34 @@
+     }
+ }
+ 
++#include <stdio.h>
++#include <stdlib.h>
++static unsigned long prof_pc[1u << 17];
++static unsigned long prof_op[256];
++static void prof_dump(void)
++{
++    const char *f = getenv("Z16_PROF");
++    FILE *fp;
++    unsigned long i;
++    if (!f || !(fp = fopen(f, "w")))
++        return;
++    for (i = 0; i < 256; i++)
++        if (prof_op[i]) fprintf(fp, "op %lu %lu\n", i, prof_op[i]);
++    for (i = 0; i < (1u << 17); i++)
++        if (prof_pc[i]) fprintf(fp, "pc %lu %lu\n", i, prof_pc[i]);
++    fclose(fp);
++}
+ static void step(void)
+ {
+     zbyte o;
++    static int prof_init;
+ 
++    if (!prof_init) { prof_init = 1; atexit(prof_dump); }
+     op_page = pc_page;          /* not cur_pc(): 32-bit work on an 8086 */
+     op_off = pc_off;
++    prof_pc[vm_op_pc() & ((1u << 17) - 1)]++;
+     o = FETCH();
++    prof_op[o]++;
+     nops = 0;
+     if (o < 0x80) {                             /* long: 2OP */
+         op[0] = (o & 0x40) ? var_read(FETCH()) : FETCH();
