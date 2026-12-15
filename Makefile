@@ -24,7 +24,8 @@
 #                        sessions); also the translator's fixtures
 #                        (test-zil2inf), incremental builds
 #                        (test-m2-build) and a second build compared byte
-#                        for byte (test-m2-repro). dfrotz is used when
+#                        for byte (test-m2-repro), and the profiler
+#                        (test-m2-profile). dfrotz is used when
 #                        installed; M2_REQUIRE_DFROTZ=1 requires it
 #   make clean           remove what make wrote (fetched z16 is kept)
 #   make distclean       remove build/ entirely
@@ -248,9 +249,16 @@ test-m2-repro: $(M2_STORIES)
 	cd build/m2-repro/m2 && sha256sum -c ../SHA256SUMS
 	@echo "ok: the M2 ports are reproducible"
 
+# the profiler (m2/profile, m2/PERFORMANCE.md): its decoder and analyser
+# against fixtures, then a run on every walkthrough, which also checks
+# each game is played through before it counts anything
+test-m2-profile: $(M2_STORIES) z16-host
+	python3 -I m2/profile/test_profile.py
+	m2/profile/run build/m2-profile
+
 # each port against its original, with z16 (to the maximum score) and
 # dfrotz, and the checks above
-test-m2: $(M2_STORIES) z16-host test-zil2inf test-m2-build test-m2-repro
+test-m2: $(M2_STORIES) z16-host test-zil2inf test-m2-build test-m2-repro test-m2-profile
 	sh tests/m2.sh z16 $(Z16HOST) $(M2)
 	@$(call m2-dfrotz,the differential tests)
 	$(if $(M2_DFROTZ),sh tests/m2.sh dfrotz $(M2_DFROTZ) $(M2))
@@ -258,11 +266,11 @@ test-m2: $(M2_STORIES) z16-host test-zil2inf test-m2-build test-m2-repro
 FORCE:
 
 clean:
-	rm -rf build/stage build/dist build/repro build/upstream build/checked $(M2) build/m2-repro
+	rm -rf build/stage build/dist build/repro build/upstream build/checked $(M2) build/m2-repro build/m2-profile
 
 distclean:
 	rm -rf build
 
 .PHONY: all stage dist test test-repro test-dist test-cache test-release test-dos check-upstream \
-        z16-host z16-exe m2 test-m2 test-zil2inf test-m2-build test-m2-repro FORCE clean distclean
+        z16-host z16-exe m2 test-m2 test-zil2inf test-m2-build test-m2-repro test-m2-profile FORCE clean distclean
 .DELETE_ON_ERROR:

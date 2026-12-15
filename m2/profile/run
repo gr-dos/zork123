@@ -3,46 +3,93 @@
 # Count the Z-machine instructions each original and its port execute
 # in their walkthroughs, and compare them (m2/PERFORMANCE.md).
 #
-# Builds, in OUT (default build/m2-profile): z16 from the pinned source
-# with z16-count.patch; each port compiled again with inform6 -k for its
-# routine names (the story must be the same bytes as build/m2's); then
-# plays each walkthrough with both stories and runs analyse.py.
+# In OUT (default build/m2-profile):
+# 1. z16 from the pinned source with z16-count.patch.
+# 2. Each port compiled again with inform6 -k, for its routine names;
+#    the story must be the same bytes as build/m2's.
+# 3. Each walkthrough played with the original and with the port, each
+#    in an empty directory. Both must play the game as make test-m2
+#    requires before any count is used: z16 exit status 0 and nothing
+#    on standard error (which is also where the counting z16 reports a
+#    profile it could not write), every "# expect:" phrase (the maximum
+#    score), and the port's transcript the original's but for the line
+#    naming the release.
+# 4. analyse.py on each pair; it checks each profile is complete.
+#
+# OUT is made new each time. An existing OUT is removed only if this
+# script made it (it holds .m2-profile); anything else there is refused.
 #
 # usage: m2/profile/run [OUT]      after make m2 and make z16-host
 
 set -eu
 
+here=$(cd "$(dirname "$0")" && pwd)
+top=$(cd "$here/../.." && pwd)
+cd "$top"
 out=${1:-build/m2-profile}
-here=m2/profile
 z16src=build/z16/src
-[ -f build/m2/zork1.z3 ] && [ -d "$z16src/src" ] ||
-    { echo "run make m2 and make z16-host first" >&2; exit 1; }
+[ -f build/m2/zork1.z3 ] && [ -d "$z16src/src" ] && [ -x build/inform6/inform6 ] ||
+    { echo "run: run make m2 and make z16-host first" >&2; exit 1; }
 
-rm -rf "$out"
+case $out in /*) ;; *) out=$top/$out ;; esac
+if [ -e "$out" ]; then
+    if [ -f "$out/.m2-profile" ]; then
+        rm -rf "$out"
+    elif [ -d "$out" ] && [ -z "$(ls -A "$out")" ]; then
+        rmdir "$out"
+    else
+        echo "run: $out exists and was not made by m2/profile/run: not removing it" >&2
+        exit 1
+    fi
+fi
 mkdir -p "$out"
+out=$(cd "$out" && pwd)
+: > "$out/.m2-profile"
+
+fail() { echo "run: $*" >&2; exit 1; }
+
 cp -R "$z16src/src" "$out/src"
 patch -s -p1 -d "$out" < "$here/z16-count.patch"
 cc -O2 -DZ16_HOST "-DVERSION=\"$(cat "$z16src/VERSION")\"" -o "$out/z16" \
     "$out"/src/z16.c "$out"/src/mem.c "$out"/src/vm.c "$out"/src/obj.c \
     "$out"/src/text.c "$out"/src/io.c "$out"/src/screen.c "$out"/src/save.c \
     "$out"/src/os_host.c
-z16=$PWD/$out/z16
 
+release='s/^Release [0-9]* \/ Serial number [0-9]*$/Release R \/ Serial number S/'
 for n in 1 2 3; do
     g=zork$n
+    w=tests/walkthroughs/$g.txt
     mkdir -p "$out/$g"
     cp "build/m2/$g.inf" "$out/$g/"
-    (cd "$out/$g" && "$OLDPWD/build/inform6/inform6" -w -e -k "$g.inf" "$g.z3" > inform.log)
+    (cd "$out/$g" && "$top/build/inform6/inform6" -w -e -k "$g.inf" "$g.z3" > inform.log) ||
+        fail "$g: inform6 -k failed (see $out/$g/inform.log)"
     cmp -s "$out/$g/$g.z3" "build/m2/$g.z3" ||
-        { echo "$g: inform6 -k made other bytes than build/m2/$g.z3" >&2; exit 1; }
-    seed=$(sed -n 's/^# seed: *//p' "tests/walkthroughs/$g.txt")
+        fail "$g: inform6 -k made other bytes than build/m2/$g.z3"
+    seed=$(sed -n 's/^# seed: *//p' "$w")
+    [ -n "$seed" ] || fail "no seed in $w"
     for v in orig port; do
-        case $v in orig) story=$PWD/reference/$g.z3 ;; port) story=$PWD/build/m2/$g.z3 ;; esac
-        mkdir -p "$out/$g/play-$v"
-        grep -v '^#' "tests/walkthroughs/$g.txt" |
-            (cd "$out/$g/play-$v" && Z16_PROF=../$v.prof "$z16" -s "$seed" "$story" > transcript.txt)
+        case $v in orig) story=$top/reference/$g.z3 ;; port) story=$top/build/m2/$g.z3 ;; esac
+        d=$out/$g/play-$v
+        mkdir -p "$d"
+        rc=0
+        grep -v '^#' "$w" |
+            (cd "$d" && Z16_PROF=$out/$g/$v.prof "$out/z16" -s "$seed" "$story" \
+                > ../$v.txt 2> ../$v.err) || rc=$?
+        [ $rc = 0 ] || fail "$g $v: z16 exit status $rc"
+        [ ! -s "$out/$g/$v.err" ] || fail "$g $v: z16 wrote to standard error: $(head -3 "$out/$g/$v.err")"
+        [ -f "$out/$g/$v.prof" ] || fail "$g $v: no profile"
+        sed -n 's/^# expect: *//p' "$w" > "$out/$g/expect"
+        [ -s "$out/$g/expect" ] || fail "no # expect: in $w"
+        while IFS= read -r phrase; do
+            grep -qF -- "$phrase" "$out/$g/$v.txt" ||
+                fail "$g $v: the game was not played through: no \"$phrase\""
+        done < "$out/$g/expect"
     done
-    echo "== $g"
+    sed "$release" "$out/$g/orig.txt" > "$out/$g/orig.norm"
+    sed "$release" "$out/$g/port.txt" > "$out/$g/port.norm"
+    cmp -s "$out/$g/orig.norm" "$out/$g/port.norm" ||
+        fail "$g: the port's transcript is not the original's (diff $out/$g/orig.norm $out/$g/port.norm)"
+    echo "== $g (played through, port as original)"
     python3 -I "$here/analyse.py" "reference/$g.z3" "$out/$g/orig.prof" \
         "build/m2/$g.z3" "$out/$g/port.prof" "$out/$g/gameinfo.dbg"
     echo
