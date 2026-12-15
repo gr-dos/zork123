@@ -1,0 +1,143 @@
+#!/bin/sh
+#
+# Make the hardware test kit (hwkit/README.txt) in OUT: everything to
+# play the M2 ports, and the originals beside them, on a real DOS
+# machine and compare with what z16's host build gives here.
+#
+#   OUT/README.TXT     hwkit/README.txt, the checklist, filled in
+#   OUT/TEST.BAT       hwkit/TEST.BAT, which plays and compares on DOS
+#   OUT/CHECK.SH       hwkit/CHECK.SH, which compares and times on Linux
+#   OUT/BIN/ELn.COM    exit with status n (0, 1, 2), for TEST.BAT
+#   OUT/BIN/ENTER.TXT  an empty line, the answer to DOS TIME
+#   OUT/Z16.EXE        the pinned z16 release
+#   OUT/M2/ZORKn.Z3    the ports
+#   OUT/ORIG/ZORKn.Z3  the original stories (reference/)
+#   OUT/IN/Wn.IN       the walkthroughs (tests/walkthroughs)
+#   OUT/IN/Sn.IN       the save sessions (tests/saves)
+#   OUT/EXP/M2|ORIG/   each session played with the host z16, same seeds
+#   OUT/ZORK123.ZIP    the package
+#   OUT/SHA256.TXT     the SHA-256 of every other file
+# Text files have DOS line ends (CR LF), but CHECK.SH, a shell script.
+#
+# usage: scripts/mkhwkit OUT Z16HOST Z16EXE M2DIR ZIP RELEASE SERIAL
+# (the Makefile's hwkit target gives them)
+
+set -eu
+
+[ $# -eq 7 ] || { echo "usage: scripts/mkhwkit OUT Z16HOST Z16EXE M2DIR ZIP RELEASE SERIAL" >&2; exit 2; }
+out=$1 z16=$2 exe=$3 m2=$4 zip=$5 release=$6 serial=$7
+[ -n "$serial" ] || { echo "mkhwkit: no serial number (SOURCE_DATE_EPOCH)" >&2; exit 1; }
+
+case $z16 in /*) ;; *) z16=$PWD/$z16 ;; esac
+crlf() { sed 's/\r*$/\r/'; }
+# DOS line ends exactly as z16 on DOS writes them: each newline CR LF, and
+# a last line with no newline left so
+dosnl() { python3 -I -c 'import sys; d = sys.stdin.buffer.read(); sys.stdout.buffer.write(d.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))'; }
+seed() { sed -n 's/^# seed: *//p' "$1"; }
+
+rm -rf "$out"
+mkdir -p "$out/M2" "$out/ORIG" "$out/IN" "$out/EXP/M2" "$out/EXP/ORIG"
+
+for n in 1 2 3; do
+    cp "$m2/zork$n.z3" "$out/M2/ZORK$n.Z3"
+    cp "reference/zork$n.z3" "$out/ORIG/ZORK$n.Z3"
+    grep -v '^#' "tests/walkthroughs/zork$n.txt" | crlf > "$out/IN/W$n.IN"
+    grep -v '^#' "tests/saves/zork$n.txt" | crlf > "$out/IN/S$n.IN"
+done
+cp "$exe" "$out/Z16.EXE"
+cp "$zip" "$out/ZORK123.ZIP"
+crlf < hwkit/TEST.BAT > "$out/TEST.BAT"
+cp hwkit/CHECK.SH "$out/CHECK.SH"
+# ELn.COM: mov ax,4C0n; int 21h (exit with status n), DOS 2 and later
+mkdir -p "$out/BIN"
+for n in 0 1 2; do
+    printf "\270\00$n\114\315\041" > "$out/BIN/EL$n.COM"
+done
+printf '\r\n' > "$out/BIN/ENTER.TXT"
+
+# Each session as TEST.BAT plays it: in RUN, an empty directory beside
+# the stories, so its save files (A.SAV, B.SAV; MISSING.SAV must not be
+# there) start from nothing.
+run=$out.run
+trap 'rm -rf "$run" "$run.txt" "$run.err" "$run.a" "$run.b"' EXIT
+for d in M2 ORIG; do
+    for k in W S; do
+        case $k in W) tests=tests/walkthroughs ;; S) tests=tests/saves ;; esac
+        for n in 1 2 3; do
+            s=$(seed "$tests/zork$n.txt")
+            [ -n "$s" ] || { echo "mkhwkit: no seed in $tests/zork$n.txt" >&2; exit 1; }
+            # TEST.BAT must give the same seed
+            grep -q "^CALL TEST _S %1 $k$n $s ZORK$n\$" hwkit/TEST.BAT ||
+                { echo "mkhwkit: hwkit/TEST.BAT does not play $k$n with seed $s" >&2; exit 1; }
+            rm -rf "$run" && mkdir -p "$run/RUN" && cp -R "$out/M2" "$out/ORIG" "$run/"
+            rc=0
+            (cd "$run/RUN" && "$z16" -s "$s" "../$d/ZORK$n.Z3") < "$out/IN/$k$n.IN" \
+                > "$run.txt" 2> "$run.err" || rc=$?
+            if [ $rc -ne 0 ] || [ -s "$run.err" ]; then
+                echo "mkhwkit: $d $k$n: z16 exit status $rc" >&2
+                cat "$run.err" >&2
+                rm -f "$run.txt" "$run.err"
+                exit 1
+            fi
+            dosnl < "$run.txt" > "$out/EXP/$d/$k$n.TXT"
+            rm -f "$run.txt" "$run.err"
+        done
+    done
+done
+
+# a port plays as its original does but for the release line
+rel='s/^Release [0-9]* \/ Serial number [0-9]*\r$//'
+for k in W S; do
+    for n in 1 2 3; do
+        if cmp -s "$out/EXP/M2/$k$n.TXT" "$out/EXP/ORIG/$k$n.TXT"; then
+            echo "mkhwkit: EXP/M2/$k$n.TXT is the original's, release line and all" >&2; exit 1
+        fi
+        sed "$rel" "$out/EXP/M2/$k$n.TXT" > "$run.a"
+        sed "$rel" "$out/EXP/ORIG/$k$n.TXT" > "$run.b"
+        cmp -s "$run.a" "$run.b" ||
+            { echo "mkhwkit: $k$n: the port and the original differ" >&2; diff "$run.b" "$run.a" | head -20 >&2; rm -f "$run.a" "$run.b"; exit 1; }
+        rm -f "$run.a" "$run.b"
+    done
+done
+# every session names the release: the port's own in each port's, never
+# the port's in an original's
+cr=$(printf '\r')
+for k in W S; do
+    for n in 1 2 3; do
+        m=$out/EXP/M2/$k$n.TXT o=$out/EXP/ORIG/$k$n.TXT
+        grep -q "^Release [0-9]* / Serial number [0-9]*$cr\$" "$m" ||
+            { echo "mkhwkit: EXP/M2/$k$n.TXT names no release" >&2; exit 1; }
+        if grep "^Release [0-9]* / Serial number [0-9]*$cr\$" "$m" | grep -vqx "Release $release / Serial number $serial$cr"; then
+            echo "mkhwkit: EXP/M2/$k$n.TXT: the port is not release $release, serial $serial" >&2; exit 1
+        fi
+        if grep -qx "Release $release / Serial number $serial$cr" "$o"; then
+            echo "mkhwkit: EXP/ORIG/$k$n.TXT has the port's release line" >&2; exit 1
+        fi
+    done
+done
+
+# README.TXT, filled in
+commit=$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
+if [ "$commit" != unknown ] && [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+    commit="$commit (with uncommitted changes)"
+fi
+z16_version=$(sed -n 's/^version=//p' scripts/fetch-z16)
+z16_sha=$(sha256sum "$out/Z16.EXE" | cut -c1-64)
+version=$(cat VERSION)
+port_sha=$(cd "$out/M2" && for n in 1 2 3; do sha256sum "ZORK$n.Z3"; done |
+           sed 's/^\([0-9a-f]*\)  ZORK\(.\)\.Z3$/  \1 ZORK\2/')
+awk -v release="$release" -v serial="$serial" -v commit="$commit" \
+    -v z16v="$z16_version" -v z16s="$z16_sha" -v version="$version" -v ports="$port_sha" '
+    $0 == "@PORT_SHA@" { print ports; next }
+    {
+        gsub(/@RELEASE@/, release); gsub(/@SERIAL@/, serial); gsub(/@COMMIT@/, commit)
+        gsub(/@Z16_VERSION@/, z16v); gsub(/@Z16_SHA@/, z16s); gsub(/@VERSION@/, version)
+        if (index($0, "@")) { print "mkhwkit: unknown placeholder: " $0 > "/dev/stderr"; bad = 1 }
+        print
+    }
+    END { exit bad }' hwkit/README.txt | crlf > "$out/README.TXT"
+
+(cd "$out" && find . -type f ! -name SHA256.TXT | sed 's|^\./||' | LC_ALL=C sort |
+    while read -r f; do sha256sum "$f"; done | crlf > SHA256.TXT)
+
+echo "ok: hardware test kit in $out ($(find "$out" -type f | wc -l) files)"
