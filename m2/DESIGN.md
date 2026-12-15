@@ -221,5 +221,7 @@ It also runs:
   another directory, with a compiler fetched and built there, must be
   the same bytes.
 
-The ports have not yet been played under DOS (DOSBox-X), and they are
-not in the release ZIP.
+Under DOS the ports play their sessions as on the host: in DOSBox-X,
+and on a NuXT (an NEC V20). They are about 1.5 times slower than the
+originals. See [PERFORMANCE.md](PERFORMANCE.md) for the results, the
+measurements and the analysis. The ports are not in the release ZIP.

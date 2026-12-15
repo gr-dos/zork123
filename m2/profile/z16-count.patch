@@ -1,0 +1,72 @@
+--- a/src/vm.c
++++ b/src/vm.c
+@@ -926,13 +926,69 @@
+     }
+ }
+ 
++/* m2/profile: count the instructions executed at each address and of
++ * each opcode, and write them at exit to the file $Z16_PROF:
++ *   z16-count 1         the format
++ *   op OPCODE COUNT     each opcode byte executed
++ *   pc ADDRESS COUNT    each instruction's address
++ *   end TOTAL           every instruction, counted on its own
++ * A profile that cannot be written is reported on standard error. */
++#include <stdio.h>
++#include <stdlib.h>
++#define PROF_PCS (1ul << 17)                    /* V3: at most 128 KiB */
++static unsigned long prof_pc[PROF_PCS];
++static unsigned long prof_op[256];
++static unsigned long prof_total;
++static void prof_dump(void)
++{
++    const char *f = getenv("Z16_PROF");
++    FILE *fp;
++    unsigned long i;
++    int bad = 0;
++
++    if (!f)
++        return;
++    if (!(fp = fopen(f, "w"))) {
++        fprintf(stderr, "z16: cannot write the profile %s\n", f);
++        return;
++    }
++    if (fprintf(fp, "z16-count 1\n") < 0)
++        bad = 1;
++    for (i = 0; i < 256 && !bad; i++)
++        if (prof_op[i] && fprintf(fp, "op %lu %lu\n", i, prof_op[i]) < 0)
++            bad = 1;
++    for (i = 0; i < PROF_PCS && !bad; i++)
++        if (prof_pc[i] && fprintf(fp, "pc %lu %lu\n", i, prof_pc[i]) < 0)
++            bad = 1;
++    if (!bad && fprintf(fp, "end %lu\n", prof_total) < 0)
++        bad = 1;
++    if (ferror(fp))
++        bad = 1;
++    if (fclose(fp) != 0)
++        bad = 1;
++    if (bad)
++        fprintf(stderr, "z16: cannot write the profile %s\n", f);
++}
++
+ static void step(void)
+ {
+     zbyte o;
++    static int prof_init;
++    zaddr a;
+ 
++    if (!prof_init) {
++        prof_init = 1;
++        atexit(prof_dump);
++    }
+     op_page = pc_page;          /* not cur_pc(): 32-bit work on an 8086 */
+     op_off = pc_off;
++    a = vm_op_pc();
++    if (a >= PROF_PCS)
++        fatal_addr("profile: an address past 128 KiB", a);
++    prof_pc[a]++;
++    prof_total++;
+     o = FETCH();
++    prof_op[o]++;
+     nops = 0;
+     if (o < 0x80) {                             /* long: 2OP */
+         op[0] = (o & 0x40) ? var_read(FETCH()) : FETCH();
