@@ -27,6 +27,11 @@
 #                        for byte (test-m2-repro), and the profiler
 #                        (test-m2-profile). dfrotz is used when
 #                        installed; M2_REQUIRE_DFROTZ=1 requires it
+#   make hwkit           the kit for testing the M2 ports on a real DOS
+#                        machine (hwkit/README.txt), in build/hwkit
+#   make test-hwkit      check the kit (tests/hwkit.sh): its files, the
+#                        README, CHECK.SH, and TEST.BAT under DOSBox-X
+#                        when installed; HWKIT_REQUIRE_DOS=1 requires it
 #   make clean           remove what make wrote (fetched z16 is kept)
 #   make distclean       remove build/ entirely
 #
@@ -263,14 +268,24 @@ test-m2: $(M2_STORIES) z16-host test-zil2inf test-m2-build test-m2-repro test-m2
 	@$(call m2-dfrotz,the differential tests)
 	$(if $(M2_DFROTZ),sh tests/m2.sh dfrotz $(M2_DFROTZ) $(M2))
 
+# The hardware test kit: the ports, the originals, z16.exe, the sessions
+# and their transcripts from the host z16, and the checklist
+# (hwkit/README.txt); scripts/mkhwkit
+hwkit: $(M2_STORIES) $(ZIP) z16-host z16-exe
+	scripts/mkhwkit build/hwkit $(Z16HOST) $(Z16EXE) $(M2) $(ZIP) $(M2_RELEASE) $(M2_SERIAL)
+
+test-hwkit: hwkit
+	sh tests/hwkit.sh build/hwkit $(Z16HOST) $(M2_RELEASE) $(M2_SERIAL)
+
 FORCE:
 
 clean:
-	rm -rf build/stage build/dist build/repro build/upstream build/checked $(M2) build/m2-repro build/m2-profile
+	rm -rf build/stage build/dist build/repro build/upstream build/checked $(M2) build/m2-repro build/m2-profile build/hwkit
 
 distclean:
 	rm -rf build
 
 .PHONY: all stage dist test test-repro test-dist test-cache test-release test-dos check-upstream \
-        z16-host z16-exe m2 test-m2 test-zil2inf test-m2-build test-m2-repro test-m2-profile FORCE clean distclean
+        z16-host z16-exe m2 test-m2 test-zil2inf test-m2-build test-m2-repro test-m2-profile hwkit test-hwkit \
+        FORCE clean distclean
 .DELETE_ON_ERROR:
