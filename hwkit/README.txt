@@ -77,9 +77,10 @@ or faster takes a fraction of that.
     TEST.BAT also exits with ERRORLEVEL 0, 1 or 2 for these.
 [ ] Copy OUT\ back beside CHECK.SH and run, on Linux:
         sh CHECK.SH
-    It compares every transcript with cmp, whatever FC said, and
-    prints each session's time, their sum, the whole run, and with
-    TEST BOTH the M2/ORIG ratio of each session and of all six.
+    It compares every transcript with cmp, whatever FC said; a
+    session whose z16 failed on DOS (RESULT.TXT) fails whatever its
+    transcript. It prints each session's time, their sum, the play and
+    the whole run, and with TEST BOTH the M2/ORIG ratios (below).
 [ ] If a port's session differs from EXP\M2: keep the whole OUT
     directory, and run TEST ORIG if it was not run. If the original's
     same session differs from EXP\ORIG in the same way, the cause is
@@ -88,9 +89,14 @@ or faster takes a fraction of that.
     port is right: report it either way.
 
 About the times: TEST.BAT runs DOS TIME before and after each session
-(OUT\M2\Wn.TIM) and around the whole run (ALL.TIM). A session's time
-is the whole z16 run, loading the story included, to the DOS clock's
-resolution (about 0.06 s); CHECK.SH allows for one pass of midnight.
+(OUT\M2\Wn.TIM), and in ALL.TIM at the start, after the six sessions
+and after the comparisons, so CHECK.SH reports both the play and the
+whole run. A session's time is the whole z16 run, loading the story
+included, to the DOS clock's resolution (about 0.06 s); CHECK.SH allows
+for one pass of midnight. A session that failed is no benchmark: its
+time is shown but left out of the sums and ratios, a sum missing a
+session is marked partial, and the overall M2/ORIG ratio needs all six
+sessions to have passed with a time in both.
 z16's -v prints BIOS ticks instead, but on standard output, where they
 would end up in the transcript, so TEST.BAT does not use it. For a
 single session by hand, it gives the time of play alone:

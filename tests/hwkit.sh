@@ -105,13 +105,27 @@ done
 # ---- CHECK.SH
 # chk NAME: a copy of the kit, as it is, in $work/NAME
 chk() { rm -rf "$work/$1" && cp -R "$kit" "$work/$1"; }
-# tim FILE START END: a .TIM file as DOS TIME writes it
+# tim FILE TIME...: a .TIM file as DOS TIME writes it, one per TIME
 tim() {
-    printf 'Current time is %s\r\nEnter new time: \r\nCurrent time is %s\r\nEnter new time: \r\n' "$2" "$3" > "$1"
+    f=$1; shift; : > "$f"
+    for t in "$@"; do printf 'Current time is %s\r\nEnter new time: \r\n' "$t" >> "$f"; done
 }
+# passed NAME DIR: OUT/DIR in $work/NAME as a run that passed: EXP's
+# transcripts and a RESULT.TXT that says so
+passed() {
+    mkdir -p "$work/$1/OUT"
+    cp -R "$work/$1/EXP/$2" "$work/$1/OUT/"
+    { echo "zork123 hardware test: $2"
+      for s in W1 W2 W3 S1 S2 S3; do echo "$s: PASS"; done
+      echo "RESULT: PASS"; } | sed 's/$/\r/' > "$work/$1/OUT/$2/RESULT.TXT"
+}
+# checksh NAME: CHECK.SH in $work/NAME; its output in $out, status in $rc
+checksh() { out=$(cd "$work/$1" && sh CHECK.SH 2>&1); rc=$?; echo "$out" > "$work/$1.out"; }
+has() { printf '%s\n' "$out" | grep -q -- "$1"; }
+
 chk c1
-mkdir -p "$work/c1/OUT"
-cp -R "$work/c1/EXP/M2" "$work/c1/EXP/ORIG" "$work/c1/OUT/"
+passed c1 M2
+passed c1 ORIG
 # times: 24-hour, across midnight, a/p and am/pm 12-hour, DOSBox-X's
 tim "$work/c1/OUT/M2/W1.TIM" '23:59:50.00' ' 0:00:10.50'     # 20.50
 tim "$work/c1/OUT/M2/W2.TIM" ' 9:00:00.00a' ' 1:00:00.00p'   # 14400.00
@@ -119,31 +133,83 @@ tim "$work/c1/OUT/M2/W3.TIM" '12:00:00.00am' '12:00:30.00am' # 30.00
 tim "$work/c1/OUT/ORIG/W1.TIM" '10:00:00.00' '10:00:10.25'   # 10.25
 tim "$work/c1/OUT/ORIG/W2.TIM" '11:59:59.00a' '12:00:01.00p' # 2.00
 printf 'Current time: 8:18:06.97pm\r\nType ...\r\nCurrent time: 8:18:16.97pm\r\n' > "$work/c1/OUT/ORIG/W3.TIM"  # 10.00
-out=$(cd "$work/c1" && sh CHECK.SH 2>&1); rc=$?
-echo "$out" > "$work/c1.out"
+tim "$work/c1/OUT/M2/ALL.TIM" '10:00:00.00' '10:30:00.00' '10:30:05.00'
+checksh c1
 check "CHECK.SH: OUT the same as EXP passes (exit 0)" [ $rc = 0 ]
-check "CHECK.SH: says PASS for every session" [ "$(echo "$out" | grep -c ' PASS ')" = 12 ]
-check "CHECK.SH: 24-hour times across midnight (20.50 s)" sh -c "echo \"\$1\" | grep -q 'W1  PASS  *20.50 s'" - "$out"
-check "CHECK.SH: a/p 12-hour times (14400.00 s)" sh -c "echo \"\$1\" | grep -q 'W2  PASS  *14400.00 s'" - "$out"
-check "CHECK.SH: 12 am (30.00 s)" sh -c "echo \"\$1\" | grep -q 'W3  PASS  *30.00 s'" - "$out"
-check "CHECK.SH: 11:59 am to 12:00 pm (2.00 s)" sh -c "echo \"\$1\" | grep -q 'W2  PASS  *2.00 s'" - "$out"
-check "CHECK.SH: DOSBox-X's format (10.00 s)" sh -c "echo \"\$1\" | grep -q 'W3  PASS  *10.00 s'" - "$out"
-check "CHECK.SH: the M2/ORIG ratio of W1 (2.00)" sh -c "echo \"\$1\" | grep -q 'W1  *20.50 s /  *10.25 s =  *2.00'" - "$out"
-check "CHECK.SH: the ratio of all sessions" sh -c "echo \"\$1\" | grep -q 'all  *14450.50 s /  *22.25 s'" - "$out"
-check "CHECK.SH: a session with no .TIM has no time" sh -c "echo \"\$1\" | grep -q 'S1  PASS  *no time'" - "$out"
+check "CHECK.SH: says PASS for every session" [ "$(printf '%s\n' "$out" | grep -c ' PASS ')" = 12 ]
+check "CHECK.SH: 24-hour times across midnight (20.50 s)" has 'W1  PASS  *20.50 s'
+check "CHECK.SH: a/p 12-hour times (14400.00 s)" has 'W2  PASS  *14400.00 s'
+check "CHECK.SH: 12 am (30.00 s)" has 'W3  PASS  *30.00 s'
+check "CHECK.SH: 11:59 am to 12:00 pm (2.00 s)" has 'W2  PASS  *2.00 s'
+check "CHECK.SH: DOSBox-X's format (10.00 s)" has 'W3  PASS  *10.00 s'
+check "CHECK.SH: a session with no .TIM has no time" has 'S1  PASS  *no time'
+check "CHECK.SH: the M2/ORIG ratio of W1 (2.00)" has 'W1  *20.50 s /  *10.25 s =  *2.00'
+check "CHECK.SH: a sum of 3 of 6 times is labelled partial" has 'partial: 3 of 6 sessions passed with a time, together 14450.50 s'
+check "CHECK.SH: no overall ratio with times missing" has 'all  no ratio'
+check "CHECK.SH: no ratio for a session without times" has 'S1  no ratio'
+check "CHECK.SH: play time from ALL.TIM (1800.00 s)" has 'play, the six sessions and TEST.BAT (ALL.TIM)  *1800.00 s'
+check "CHECK.SH: whole run with comparisons from ALL.TIM (1805.00 s)" has 'whole run, with the comparisons (ALL.TIM)  *1805.00 s'
+check "CHECK.SH: no play or whole-run time without ALL.TIM (ORIG)" \
+    [ "$(printf '%s\n' "$out" | grep -c 'ALL.TIM')" = 2 ]
 
+# every session timed in both: the overall ratio; then one fails
+chk c4
+passed c4 M2
+passed c4 ORIG
+for s in W1 W2 W3 S1 S2 S3; do
+    tim "$work/c4/OUT/M2/$s.TIM" '10:00:00.00' '10:00:15.00'
+    tim "$work/c4/OUT/ORIG/$s.TIM" '10:00:00.00' '10:00:10.00'
+done
+checksh c4
+check "CHECK.SH: all six times: the sum (90.00 s)" has 'six sessions together  *90.00 s'
+check "CHECK.SH: all six in both: the overall ratio (1.50)" has 'all  *90.00 s /  *60.00 s =  *1.50'
+printf 'x' >> "$work/c4/OUT/M2/W2.TXT"
+checksh c4
+check "CHECK.SH: a failed session's time is shown as no benchmark" has 'W2  FAIL, differs.*15.00 s (failed: no benchmark)'
+check "CHECK.SH: and left out of the sum" has 'partial: 5 of 6 sessions passed with a time, together 75.00 s'
+check "CHECK.SH: and of its ratio" has 'W2  no ratio'
+check "CHECK.SH: and of the overall ratio" has 'all  no ratio'
+
+# failures
 chk c2
-mkdir -p "$work/c2/OUT"
-cp -R "$work/c2/EXP/M2" "$work/c2/OUT/"
+passed c2 M2
 printf 'x' >> "$work/c2/OUT/M2/S2.TXT"
 rm "$work/c2/OUT/M2/W3.TXT"
-out=$(cd "$work/c2" && sh CHECK.SH 2>&1); rc=$?
+checksh c2
 check "CHECK.SH: a changed transcript fails (exit 1)" [ $rc = 1 ]
-check "CHECK.SH: names the changed one" sh -c "echo \"\$1\" | grep -q 'S2  FAIL, differs'" - "$out"
-check "CHECK.SH: names the missing one" sh -c "echo \"\$1\" | grep -q 'W3  FAIL, no transcript'" - "$out"
+check "CHECK.SH: names the changed one" has 'S2  FAIL, differs'
+check "CHECK.SH: names the missing one" has 'W3  FAIL, no transcript'
 chk c3
-out=$(cd "$work/c3" && sh CHECK.SH 2>&1); rc=$?
+checksh c3
 check "CHECK.SH: no OUT fails (exit 1)" [ $rc = 1 ]
+
+# z16 failed on DOS, but the transcript matches: still FAIL
+chk c5
+passed c5 M2
+sed -i 's/^S2: PASS\r$/S2: FAIL, Z16 EXIT STATUS NOT 0\r/; s/^RESULT: PASS\r$/RESULT: FAIL\r/' "$work/c5/OUT/M2/RESULT.TXT"
+checksh c5
+check "CHECK.SH: a z16 failure on DOS fails, transcript or not (exit 1)" [ $rc = 1 ]
+check "CHECK.SH: names it" has 'S2  FAIL, z16 failed on DOS'
+check "CHECK.SH: the other sessions still pass" [ "$(printf '%s\n' "$out" | grep -c ' PASS ')" = 5 ]
+# no RESULT.TXT, or one that did not reach its end: exit statuses unknown
+chk c6
+passed c6 M2
+rm "$work/c6/OUT/M2/RESULT.TXT"
+checksh c6
+check "CHECK.SH: no RESULT.TXT fails (exit 1)" [ $rc = 1 ]
+check "CHECK.SH: says z16's exit statuses are unknown" has "no RESULT.TXT, so z16's exit statuses"
+chk c7
+passed c7 M2
+sed -i '/^RESULT:/d' "$work/c7/OUT/M2/RESULT.TXT"
+checksh c7
+check "CHECK.SH: a RESULT.TXT with no RESULT line fails (exit 1)" [ $rc = 1 ]
+check "CHECK.SH: says TEST.BAT did not reach its end" has 'did not reach its end'
+# NOT VERIFIED on DOS (no FC), transcripts the same: the host compare decides
+chk c8
+passed c8 M2
+sed -i 's/: PASS\r$/: NOT VERIFIED, FC GAVE NO RESULT (OUT\\M2\\x.FC)\r/; s/^RESULT: PASS\r$/RESULT: NOT VERIFIED (compare OUT on another machine, README.txt)\r/' "$work/c8/OUT/M2/RESULT.TXT"
+checksh c8
+check "CHECK.SH: NOT VERIFIED on DOS, the same transcripts: PASS (exit 0)" [ $rc = 0 ]
 
 # ---- DOS
 dos=0
@@ -207,11 +273,16 @@ if [ $dos = 1 ]; then
                 [ -n "$t" ] && [ "$(grep -c '[0-9]:[0-9][0-9]:[0-9][0-9]' "$t")" = 2 ]
         done
     done
-    out=$(cd "$work/d1" && sh CHECK.SH 2>&1); rc=$?
-    echo "$out" > "$work/d1.check"
+    for d in M2 ORIG; do
+        t=$(dosfile d1 "OUT/$d/ALL.TIM")
+        check "DOS: OUT\\$d\\ALL.TIM has three times (start, end of play, end of comparisons)" \
+            [ -n "$t" ] && [ "$(grep -c '[0-9]:[0-9][0-9]:[0-9][0-9]' "$t")" = 3 ]
+    done
+    checksh d1
     check "DOS: every transcript is EXP's byte for byte, stale saves in RUN\\ or not (CHECK.SH)" [ $rc = 0 ]
-    check "DOS: CHECK.SH reports the M2/ORIG ratios" sh -c "echo \"\$1\" | grep -q '^  all .* = '" - "$out"
-    check "DOS: CHECK.SH reads RESULT.TXT" sh -c "echo \"\$1\" | grep -q 'on DOS: RESULT: PASS'" - "$out"
+    check "DOS: CHECK.SH reports the overall M2/ORIG ratio" has '^  all .* = '
+    check "DOS: CHECK.SH reads RESULT.TXT" has 'on DOS: RESULT: PASS'
+    check "DOS: CHECK.SH reports play and whole-run times" has 'whole run, with the comparisons'
 
     # no FC: NOT VERIFIED
     short d2
@@ -221,6 +292,8 @@ if [ $dos = 1 ]; then
     check "DOS, no FC: RESULT: NOT VERIFIED" sh -c "printf '%s\n' \"\$1\" | grep -q '^RESULT: NOT VERIFIED'" - "$r"
     check "DOS, no FC: each session NOT VERIFIED" [ "$(printf '%s\n' "$r" | grep -c '^[WS][123]: NOT VERIFIED')" = 6 ]
     check "DOS, no FC: never PASS" sh -c "! printf '%s\n' \"\$1\" | grep -q 'PASS'" - "$r"
+    checksh d2
+    check "DOS, no FC: CHECK.SH compares on the host and passes" [ $rc = 0 ]
 
     # an FC that always differs: FAIL
     short d3
@@ -241,6 +314,8 @@ if [ $dos = 1 ]; then
     check "DOS, broken story: W3 and S3 FAIL on z16's exit status" \
         [ "$(printf '%s\n' "$r" | grep -c '^[WS]3: FAIL, Z16 EXIT STATUS NOT 0')" = 2 ]
     check "DOS, broken story: RESULT: FAIL" sh -c "printf '%s\n' \"\$1\" | grep -qx 'RESULT: FAIL'" - "$r"
+    checksh d4
+    check "DOS, broken story: CHECK.SH fails W3 on z16's exit status" has 'W3  FAIL, z16 failed on DOS'
 
     # no argument: the usage, nothing run
     chk d5

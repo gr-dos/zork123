@@ -6,7 +6,8 @@ REM   TEST BOTH   both, the ports first, for timing comparisons
 REM Each session is played with Z16.EXE in RUN\, its scratch directory,
 REM into OUT\M2 or OUT\ORIG, and compared byte for byte (FC /B) with
 REM EXP\. The summary is OUT\M2\RESULT.TXT (or OUT\ORIG\RESULT.TXT);
-REM each session's start and end times are in its .TIM file.
+REM each session's start and end times are in its .TIM file, and ALL.TIM
+REM has the start, the end of play and the end of the comparisons.
 REM Exit status (ERRORLEVEL): 0 every session passed, 1 a session failed
 REM (or no such test), 2 not verified (no FC, or an FC that sets none).
 IF "%1"=="_S" GOTO SESSION
@@ -68,6 +69,7 @@ CALL TEST _C %1 W3
 CALL TEST _C %1 S1
 CALL TEST _C %1 S2
 CALL TEST _C %1 S3
+TIME <BIN\ENTER.TXT >> OUT\%1\ALL.TIM
 IF "%ZF%"=="1" ECHO RESULT: FAIL >> OUT\%1\RESULT.TXT
 IF "%ZF%"=="1" GOTO DONE
 IF "%ZN%"=="1" ECHO RESULT: NOT VERIFIED (compare OUT on another machine, README.txt) >> OUT\%1\RESULT.TXT

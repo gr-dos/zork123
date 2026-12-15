@@ -2,12 +2,20 @@
 # zork123 hardware test, on another machine (Linux, macOS, any POSIX sh):
 # with OUT\ copied back into this directory, run
 #     sh CHECK.SH
-# It compares each transcript in OUT/M2 and OUT/ORIG with EXP/ byte for
-# byte (cmp), and reports each session's time from its .TIM file (the
-# DOS TIME before and after it), their sum, the whole run's time, and
-# the M2/original ratios when both were run (TEST BOTH).
-# Exit status: 0 every transcript there passed, 1 one failed or none
-# was found.
+# For each of OUT/M2 and OUT/ORIG there, it
+# - compares each transcript with EXP/ byte for byte (cmp), whatever FC
+#   said on DOS;
+# - fails a session whose z16 failed on DOS (RESULT.TXT), even if its
+#   transcript matches, and fails a run with no RESULT.TXT or one that did
+#   not reach its end, as z16's exit statuses are then unknown;
+# - reports each session's time from its .TIM file (DOS TIME before and
+#   after it), and from ALL.TIM the six sessions' play and the whole run
+#   with the comparisons.
+# With both (TEST BOTH) it gives the M2/ORIG ratio of each session that
+# passed in both, and of all six only when all twelve passed with times.
+# A failed session's time is shown but is no benchmark: it is left out
+# of every sum and ratio.
+# Exit status: 0 every session there passed, 1 otherwise or no OUT.
 
 cd "$(dirname "$0")" || exit 1
 sessions="W1 W2 W3 S1 S2 S3"
@@ -34,58 +42,90 @@ dos_times() {
     }'
 }
 
-# elapsed FILE: seconds from the first time to the second, across
-# midnight; empty if the file has not both
+# elapsed FILE [FROM TO]: seconds from the FROM-th time in FILE to the
+# TO-th (default 1 and 2), across midnight; empty if it has not both
 elapsed() {
     [ -f "$1" ] || return 0
-    dos_times "$1" | awk 'NR == 1 { a = $1 } NR == 2 { b = $1 }
-        END { if (NR >= 2) { d = b - a; if (d < 0) d += 86400; printf "%.2f\n", d } }'
+    dos_times "$1" | awk -v i="${2:-1}" -v j="${3:-2}" 'NR == i { a = $1; ha = 1 } NR == j { b = $1; hb = 1 }
+        END { if (ha && hb) { d = b - a; if (d < 0) d += 86400; printf "%.2f\n", d } }'
 }
+
+add() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.2f", a + b }'; }
 
 for d in M2 ORIG; do
     [ -d "OUT/$d" ] || continue
     ran=1
     echo "== $d"
-    sum=0
+    res=OUT/$d/RESULT.TXT
+    if [ -f "$res" ]; then
+        result=$(tr -d '\r' < "$res")
+    else
+        result=
+    fi
+    sum=0 timed=0
     for s in $sessions; do
         out=OUT/$d/$s.TXT exp=EXP/$d/$s.TXT
-        if [ ! -f "$out" ]; then
-            r="FAIL, no transcript"; fail=1
+        ok=0
+        if printf '%s\n' "$result" | grep -q "^$s: FAIL, Z16 EXIT STATUS NOT 0"; then
+            r="FAIL, z16 failed on DOS"
+        elif [ ! -f "$out" ]; then
+            r="FAIL, no transcript"
         elif cmp -s "$out" "$exp"; then
-            r=PASS
+            r=PASS ok=1
         else
-            r="FAIL, differs from $exp"; fail=1
+            r="FAIL, differs from $exp"
         fi
+        [ $ok = 1 ] || fail=1
         t=$(elapsed "OUT/$d/$s.TIM")
-        if [ -n "$t" ]; then
-            sum=$(awk -v a="$sum" -v b="$t" 'BEGIN { printf "%.2f", a + b }')
+        if [ -z "$t" ]; then
+            printf '  %s  %-34s %9s\n' "$s" "$r" "no time"
+        elif [ $ok = 1 ]; then
+            sum=$(add "$sum" "$t") timed=$((timed + 1))
             eval "time_${d}_$s=$t"
-            printf '  %s  %-28s %9.2f s\n' "$s" "$r" "$t"
+            printf '  %s  %-34s %9.2f s\n' "$s" "$r" "$t"
         else
-            printf '  %s  %-28s %9s\n' "$s" "$r" "no time"
+            printf '  %s  %-34s %9.2f s (failed: no benchmark)\n' "$s" "$r" "$t"
         fi
     done
-    all=$(elapsed "OUT/$d/ALL.TIM")
-    eval "sum_$d=$sum all_$d=$all"
-    printf '  sessions together %25.2f s\n' "$sum"
-    [ -n "$all" ] && printf '  whole run (ALL.TIM, with the batch file) %3.2f s\n' "$all"
-    if [ -f "OUT/$d/RESULT.TXT" ]; then
-        echo "  on DOS: $(tr -d '\r' < "OUT/$d/RESULT.TXT" | grep '^RESULT:' | head -1)"
+    eval "timed_$d=$timed sum_$d=$sum"
+    if [ $timed = 6 ]; then
+        printf '  six sessions together %25.2f s\n' "$sum"
+    else
+        printf '  partial: %d of 6 sessions passed with a time, together %.2f s\n' "$timed" "$sum"
+    fi
+    play=$(elapsed "OUT/$d/ALL.TIM" 1 2)
+    whole=$(elapsed "OUT/$d/ALL.TIM" 1 3)
+    [ -n "$play" ] && printf '  play, the six sessions and TEST.BAT (ALL.TIM) %9.2f s\n' "$play"
+    [ -n "$whole" ] && printf '  whole run, with the comparisons (ALL.TIM) %14.2f s\n' "$whole"
+    if [ -z "$result" ]; then
+        echo "  FAIL: no RESULT.TXT, so z16's exit statuses on DOS are unknown"
+        fail=1
+    elif ! printf '%s\n' "$result" | grep -q '^RESULT:'; then
+        echo "  FAIL: RESULT.TXT has no RESULT line: TEST.BAT did not reach its end"
+        fail=1
+    else
+        echo "  on DOS: $(printf '%s\n' "$result" | grep '^RESULT:' | head -1)"
     fi
 done
 
 if [ -d OUT/M2 ] && [ -d OUT/ORIG ]; then
-    echo "== M2 / ORIG time"
+    echo "== M2 / ORIG time, sessions that passed in both"
     for s in $sessions; do
         eval "a=\${time_M2_$s:-} b=\${time_ORIG_$s:-}"
         if [ -n "$a" ] && [ -n "$b" ]; then
             awk -v s="$s" -v a="$a" -v b="$b" 'BEGIN {
                 if (b > 0) printf "  %s  %9.2f s / %9.2f s = %5.2f\n", s, a, b, a / b
                 else printf "  %s  %9.2f s / %9.2f s\n", s, a, b }'
+        else
+            printf '  %s  no ratio\n' "$s"
         fi
     done
-    awk -v a="$sum_M2" -v b="$sum_ORIG" 'BEGIN {
-        if (b > 0) printf "  all  %9.2f s / %9.2f s = %5.2f\n", a, b, a / b }'
+    if [ "$timed_M2" = 6 ] && [ "$timed_ORIG" = 6 ]; then
+        awk -v a="$sum_M2" -v b="$sum_ORIG" 'BEGIN {
+            if (b > 0) printf "  all  %9.2f s / %9.2f s = %5.2f\n", a, b, a / b }'
+    else
+        echo "  all  no ratio: not all six sessions passed with a time in both"
+    fi
 fi
 
 if [ "$ran" = 0 ]; then
