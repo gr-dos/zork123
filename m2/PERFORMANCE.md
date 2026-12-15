@@ -184,7 +184,7 @@ the time saved need not be in the same proportion.
 
     make test-m2-profile    # also part of make test-m2
 
-This runs the fixtures for the decoder and the analyser
+This runs the fixtures for the decoder, the analyser and its report
 (`test_profile.py`), then `m2/profile/run build/m2-profile`, which:
 1. Builds z16 from the pinned source with `z16-count.patch`. That z16
    counts the instructions run at each address and writes the counts

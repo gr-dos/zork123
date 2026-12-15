@@ -182,18 +182,33 @@ def main(orig, orig_prof, port, port_prof, dbg):
         pc = attribute(pstory, ppcs, rs)
     except (ProfileError, DecodeError, OSError) as e:
         sys.exit('analyse.py: %s' % e)
-    ot, pt = sum(opcs.values()), sum(ppcs.values())
+    print(report(sum(opcs.values()), sum(ppcs.values()), oops, pops, oc, pc), end='')
+
+
+def report(ot, pt, oops, pops, oc, pc):
+    """The report, as text, from the totals (original, port), the opcode
+    counts and attribute()'s counts. Shares of the extra instructions
+    are given only when the port runs more than the original; otherwise
+    the estimates are bare counts, and the report says the port is level
+    with or below the original."""
+    out = []
+    say = out.append
     extra = pt - ot
-    print(f"instructions: original {ot}, port {pt} (x{pt / ot:.2f}), extra {extra}")
-    print()
-    print(f"{'opcode':14}{'original':>10}{'port':>10}{'extra':>10}")
+    ratio = f"x{pt / ot:.2f}" if ot else "no ratio: the original ran nothing"
+    say(f"instructions: original {ot}, port {pt} ({ratio}), port less original {extra:+d}")
+    if extra == 0:
+        say("the port runs as many instructions as the original")
+    elif extra < 0:
+        say(f"the port runs {-extra} fewer instructions than the original")
+    say('')
+    say(f"{'opcode':14}{'original':>10}{'port':>10}{'extra':>10}")
     for k in sorted(set(oops) | set(pops), key=lambda k: (oops[k] - pops[k], k))[:12]:
-        print(f"{k:14}{oops[k]:10}{pops[k]:10}{pops[k] - oops[k]:10}")
-    print()
-    print("the port's busiest routines")
+        say(f"{k:14}{oops[k]:10}{pops[k]:10}{pops[k] - oops[k]:+10d}")
+    say('')
+    say("the port's busiest routines")
     by = sorted(((v, k[1]) for k, v in pc.items() if isinstance(k, tuple)), reverse=True)
     for v, k in by[:10]:
-        print(f"{v:10} {100 * v / pt:5.1f}%  {k}")
+        say(f"{v:10} {100 * v / pt:5.1f}%  {k}" if pt else f"{v:10}  {k}")
     helpers = sorted(((v, k[1]) for k, v in pc.items()
                       if isinstance(k, tuple) and k[1] in HELPERS), reverse=True)
     rows = [
@@ -204,19 +219,25 @@ def main(orig, orig_prof, port, port_prof, dbg):
         ('run-time helpers: ' + ', '.join(f'{k} {v}' for v, k in helpers[:4]),
          pc['helpers']),
     ]
-    print()
-    print('the extra instructions, estimated by cause (disjoint)')
-    for k, v in rows:
-        print(f"{v:10} {100 * v / extra:5.1f}%  {k}")
-    rest = extra - sum(v for _, v in rows)
-    print(f"{rest:10} {100 * rest / extra:5.1f}%  the rest (net: the extra total less the estimates)")
-    print()
+    say('')
+    if extra > 0:
+        say('the extra instructions, estimated by cause (disjoint)')
+        for k, v in rows:
+            say(f"{v:10} {100 * v / extra:5.1f}%  {k}")
+        rest = extra - sum(v for _, v in rows)
+        say(f"{rest:10} {100 * rest / extra:5.1f}%  the rest (net: the extra total less the estimates)")
+    else:
+        say('no extra instructions to divide: the candidates, as counts (disjoint)')
+        for k, v in rows:
+            say(f"{v:10}  {k}")
+    say('')
     other_jumps = pops['jump'] - pc['loop exit'] - oops['jump']
-    print(f"other jumps, port less original (in the rest, not attributed): {other_jumps}")
-    print(f"the same patterns in the original: counter {oc['counter']}, loop exit {oc['loop exit']}")
+    say(f"other jumps, port less original (not attributed): {other_jumps:+d}")
+    say(f"the same patterns in the original: counter {oc['counter']}, loop exit {oc['loop exit']}")
     if pc['unmatched counter'] or oc['unmatched counter']:
-        print(f"counter patterns not counted, their three counts differing: "
-              f"port {pc['unmatched counter']}, original {oc['unmatched counter']}")
+        say(f"counter patterns not counted, their three counts differing: "
+            f"port {pc['unmatched counter']}, original {oc['unmatched counter']}")
+    return '\n'.join(out) + '\n'
 
 
 if __name__ == '__main__':

@@ -141,6 +141,46 @@ class Attribute(unittest.TestCase):
             analyse.attribute(story(), {**PCS, 0x00: 1})   # 2OP 0
 
 
+class Report(unittest.TestCase):
+    """report() for a port with more, as many and fewer instructions."""
+    def counts(self, counter=10, loop=4, helpers=7):
+        from collections import Counter
+        pc = Counter({'counter': counter, 'loop exit': loop, 'helpers': helpers,
+                      ('routine', 'LOOP'): 20, ('routine', 'ZGETPT'): helpers})
+        return Counter({'jump': 2}), Counter({'jump': 6}), Counter(), pc
+
+    def test_more(self):
+        oops, pops, oc, pc = self.counts()
+        r = analyse.report(100, 142, oops, pops, oc, pc)
+        self.assertIn('original 100, port 142 (x1.42), port less original +42', r)
+        self.assertIn('estimated by cause', r)
+        self.assertIn('        10  23.8%  counter tests', r)
+        self.assertIn('         4   9.5%  loop exits', r)
+        self.assertIn('        21  50.0%  the rest', r)
+
+    def test_equal(self):
+        oops, pops, oc, pc = self.counts()
+        r = analyse.report(100, 100, oops, pops, oc, pc)
+        self.assertIn('original 100, port 100 (x1.00), port less original +0', r)
+        self.assertIn('as many instructions as the original', r)
+        self.assertIn('no extra instructions to divide', r)
+        self.assertIn('        10  counter tests', r)
+        self.assertNotIn('the rest', r)
+
+    def test_fewer(self):
+        oops, pops, oc, pc = self.counts()
+        r = analyse.report(100, 80, oops, pops, oc, pc)
+        self.assertIn('original 100, port 80 (x0.80), port less original -20', r)
+        self.assertIn('20 fewer instructions than the original', r)
+        self.assertIn('no extra instructions to divide', r)
+        self.assertNotIn('%  counter tests', r)
+
+    def test_nothing_run(self):
+        oops, pops, oc, pc = self.counts()
+        r = analyse.report(0, 0, oops, pops, oc, pc)
+        self.assertIn('no ratio: the original ran nothing', r)
+
+
 class Profile(unittest.TestCase):
     def load(self, text):
         with tempfile.NamedTemporaryFile('w', suffix='.prof', delete=False) as f:
