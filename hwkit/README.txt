@@ -4,20 +4,21 @@ ZORK123 HARDWARE TEST
 What this is
 ------------
 The M2 ports: Zork I, II and III compiled from Infocom's ZIL source with
-Inform 6 (gr-dos/zork123 #2). They have not
-been played on real hardware yet. Each port should play exactly as its
+Inform 6 (gr-dos/zork123 #2). Each port should play exactly as its
 original does; only the release line differs:
 
     Release @RELEASE@ / Serial number @SERIAL@
 
 On Linux, with z16's host build and dfrotz, and under DOSBox-X (an
 8086 with CGA), every port session below gave the expected transcript
-byte for byte, including save, restore and restart.
+byte for byte, including save, restore and restart. On real hardware,
+TEST M2 has passed on a NuXT (NEC V20).
 
 Files
 -----
-  TEST.BAT      runs every session and compares it with EXP\ (below)
-  Z16.EXE       z16 @Z16_VERSION@, the pinned release (SHA-256 @Z16_SHA@...)
+  TEST.BAT      plays every session and compares it with EXP\ (below)
+  CHECK.SH      on Linux: compares OUT\ with EXP\ and reports the times
+  Z16.EXE       z16 @Z16_VERSION@, the pinned release (SHA-256 below)
   M2\ZORKn.Z3   the ports, built from commit @COMMIT@
   ORIG\ZORKn.Z3 the original stories (Zork I r119, II r63, III r25)
   IN\Wn.IN      the walkthroughs: the whole game to the maximum score
@@ -25,9 +26,13 @@ Files
                 restore again, a failed restore, OOPS and AGAIN
   EXP\M2\       the transcripts the ports must give (z16, same seeds)
   EXP\ORIG\     the same for the originals
+  BIN\ELn.COM   five-byte programs that exit with status n (0, 1, 2),
+                for TEST.BAT; BIN\ENTER.TXT answers DOS TIME
   ZORK123.ZIP   the zork123 @VERSION@ package (optional, part D)
   SHA256.TXT    the SHA-256 of every file here
 
+SHA-256 of Z16.EXE:
+  @Z16_SHA@
 SHA-256 of the ports:
 @PORT_SHA@
 
@@ -35,7 +40,11 @@ Setup
 -----
 Copy this whole directory to the test machine, for example as C:\ZTEST,
 and run everything from inside it (TEST.BAT uses relative paths). It
-needs about 200 KB free for OUT\ and the save files.
+needs about 400 KB free for OUT\ and the save files.
+
+TEST.BAT writes only in OUT\ and RUN\, its own directories. Each
+session runs in RUN\, from which A.SAV, B.SAV and MISSING.SAV are
+deleted before it starts, so a session never finds an earlier save.
 
 Note the machine: CPU and speed, DOS version, free conventional memory
 (MEM or CHKDSK), video card, and the disk (floppy, hard disk, CF).
@@ -44,31 +53,49 @@ Note the machine: CPU and speed, DOS version, free conventional memory
 CHECKLIST
 =========
 
-A. Automated sessions: TEST M2
-------------------------------
-[ ] Run TEST M2. It plays six sessions with output going to OUT\M2,
-    so the screen stays quiet while each one runs.
-    Timing: in DOSBox-X at roughly 4.77 MHz XT speed, the first 100
-    Zork I commands took 221 s with the original and 333 s with the
-    port: the ports are about 1.5 times slower. On an XT, expect the
-    Zork I walkthrough to take about 25 minutes and the whole run over an
-    hour; a 286 or faster takes a fraction of that.
-[ ] OUT\M2\RESULT.TXT has no "EXIT STATUS NOT 0" line.
-[ ] It shows six comparisons with no differences (FC says "no
-    differences encountered"), W1 W2 W3 S1 S2 S3.
-    If this DOS has no FC ("Bad command or filename"), bring OUT\M2
-    back and compare on Linux:
-        for f in W1 W2 W3 S1 S2 S3; do cmp OUT/M2/$f.TXT EXP/M2/$f.TXT; done
-[ ] If anything differs: run TEST ORIG too. If the originals differ
-    from EXP\ORIG in the same way, it is z16 on this machine, not the
-    ports. Keep the whole OUT directory either way.
-[ ] Times taken (by the clock): W1 ____ W2 ____ W3 ____ S1-S3 ____
-    Optional, for comparison: TEST ORIG times W1 ____ W2 ____ W3 ____
-[ ] Optional, exact timing: z16's -v prints BIOS ticks (18.2 a second)
-    as the last line of the output, for example
+A. Automated sessions: TEST M2, TEST ORIG, TEST BOTH
+----------------------------------------------------
+TEST M2 plays the ports' six sessions into OUT\M2, TEST ORIG the
+originals' into OUT\ORIG, and TEST BOTH one and then the other. The
+screen stays quiet while each session runs. In DOSBox-X at roughly
+4.77 MHz XT speed the ports took about 1.5 times as long as the
+originals: on an XT expect the Zork I walkthrough to take about 25
+minutes and TEST M2 over an hour (TEST BOTH nearly twice that); a 286
+or faster takes a fraction of that.
+
+[ ] Run TEST BOTH (or TEST M2 if time is short).
+[ ] The result for each, in OUT\M2\RESULT.TXT and OUT\ORIG\RESULT.TXT,
+    is one of:
+      PASS          every session ran (z16 exit status 0) and is the
+                    same as EXP\, byte for byte (FC /B)
+      FAIL          a session's z16 failed, its transcript is missing,
+                    or it differs from EXP\; the line for each session
+                    says which, and OUT\M2\Wn.FC has FC's output
+      NOT VERIFIED  FC is missing here, or gave no exit status (some
+                    older DOS versions): the transcripts are not
+                    compared yet; use CHECK.SH (below)
+    TEST.BAT also exits with ERRORLEVEL 0, 1 or 2 for these.
+[ ] Copy OUT\ back beside CHECK.SH and run, on Linux:
+        sh CHECK.SH
+    It compares every transcript with cmp, whatever FC said, and
+    prints each session's time, their sum, the whole run, and with
+    TEST BOTH the M2/ORIG ratio of each session and of all six.
+[ ] If a port's session differs from EXP\M2: keep the whole OUT
+    directory, and run TEST ORIG if it was not run. If the original's
+    same session differs from EXP\ORIG in the same way, the cause is
+    probably in what both have in common on this machine (z16, DOS,
+    the hardware) rather than in the port, but that does not show the
+    port is right: report it either way.
+
+About the times: TEST.BAT runs DOS TIME before and after each session
+(OUT\M2\Wn.TIM) and around the whole run (ALL.TIM). A session's time
+is the whole z16 run, loading the story included, to the DOS clock's
+resolution (about 0.06 s); CHECK.SH allows for one pass of midnight.
+z16's -v prints BIOS ticks instead, but on standard output, where they
+would end up in the transcript, so TEST.BAT does not use it. For a
+single session by hand, it gives the time of play alone:
         Z16 -v -s 1 M2\ZORK1.Z3 <IN\W1.IN >V1.TXT
-        Z16 -v -s 1 ORIG\ZORK1.Z3 <IN\W1.IN >V1O.TXT
-    Ticks: port ______ original ______
+    (the last line of V1.TXT; 18.2 ticks a second).
 
 B. Each port by hand (M2\ZORK1.Z3, M2\ZORK2.Z3, M2\ZORK3.Z3)
 ------------------------------------------------------------
@@ -123,6 +150,7 @@ D. Optional: the package, ZORK123.ZIP (skip if already done)
 
 What to send back
 -----------------
-- The notes on the machine (Setup), the ticked checklist and the times.
-- OUT\M2\RESULT.TXT, and the whole OUT directory if anything differed.
+- The notes on the machine (Setup) and the ticked checklist.
+- The whole OUT directory (RESULT.TXT, the .TIM files, and the
+  transcripts if anything differed), or CHECK.SH's output.
 - Anything odd on screen (a photo helps).

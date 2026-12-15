@@ -143,11 +143,17 @@ translator's fixtures, checks what an incremental build makes again,
 and builds the ports a second time to compare the bytes.
 
     make hwkit      # build/hwkit: the kit for testing the ports on real DOS
+    make test-hwkit # the kit checked, and TEST.BAT run under DOSBox-X
 
 `make hwkit` makes the kit for a real DOS machine:
 - the ports and the originals, with z16.exe;
-- the walkthroughs and save sessions, with `TEST.BAT` to play them all;
+- the walkthroughs and save sessions, with `TEST.BAT` to play them all.
+  `TEST M2`, `TEST ORIG` or `TEST BOTH` gives PASS, FAIL or NOT VERIFIED
+  (no usable FC), as a result file and as ERRORLEVEL 0, 1 or 2, and
+  times each session;
 - the transcripts they must give (from the host z16, same seeds);
+- `CHECK.SH`, which compares the transcripts again on Linux and reports
+  the times and the M2/original ratios;
 - the checklist ([hwkit/README.txt](hwkit/README.txt)) for what to try by
   hand.
 
